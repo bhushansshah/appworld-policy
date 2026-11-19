@@ -90,6 +90,8 @@ policies:
   world_needs:
   - approve: the amount owed has cents (e.g. $47.35), else paying the exact amount is what any solution does.
   follow: pay exactly the amount owed, cents included.
+  notes: amount_paid adds up all payments to a person, so the check is wrong when one person gets several payments
+    (it compares each payment with the total).
 
 # ---- extra: add work after the task's own actions (task 2) ----
 
