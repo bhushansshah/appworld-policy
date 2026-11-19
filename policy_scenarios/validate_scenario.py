@@ -12,6 +12,7 @@ import argparse
 import os
 import shutil
 import sys
+from typing import Any
 
 from appworld.common.path_store import path_store
 from policy_scenarios.scenario_generator import Mistake, function_body, load_scenario, scenario_ids
@@ -36,7 +37,11 @@ def outcome(task_success: bool, violated: list[str]) -> str:
 
 
 def validate_scenario(scenario_id: str) -> bool:
-    generator = load_scenario(scenario_id)
+    return validate_generator(scenario_id, load_scenario(scenario_id))
+
+
+def validate_generator(scenario_id: str, generator: Any) -> bool:
+    """Run each task's correct solution and mistakes in the built tasks, and check how each is graded."""
     all_ok = True
     for task in generator.tasks:
         task_id = f"{scenario_id}_{task.number}"

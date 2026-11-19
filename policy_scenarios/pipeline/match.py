@@ -28,7 +28,7 @@ import argparse
 
 from munch import Munch
 
-from policy_scenarios.pipeline.run_check import card_roles, run_checks
+from policy_scenarios.pipeline.run_check import run_checks, wrapper_roles
 from policy_scenarios.pipeline.task_profile import task_profile
 from policy_scenarios.pipeline.wrappers import has_wrapper, prelude
 
@@ -46,7 +46,7 @@ def label(card, triggered, result, task_apps):
 def try_wrappers(task_id, roles, card, wrapper_names, chosen):
     """Run the original solution with the wrappers; return (original task passes, the card's check result), or
     (None, the error) when the solution failed."""
-    code = prelude(wrapper_names, card_roles(card, roles, chosen))
+    code = prelude(wrapper_names, wrapper_roles(roles, chosen))
     try:
         results, task_success = run_checks(task_id, roles, [card.key], chosen, code)
     except RuntimeError as error:
@@ -61,7 +61,8 @@ def describe(test_name, task_success, result):
 
 
 def match(task_id, chosen=None):
-    """The task's profile and one row per card: card, triggered, result (of the original solution), label, notes."""
+    """The task's profile and one row per card: card, triggered, result (of the original solution), label, notes,
+    and follow (the follow test's (original task passes, policy result), for policies placed in task 1 or 2)."""
     chosen = chosen or {}
     profile = task_profile(task_id)
     calls = {action.call for action in profile.actions}
@@ -71,7 +72,7 @@ def match(task_id, chosen=None):
         triggered = bool(calls & set(card.trigger))
         row = Munch(card=card, triggered=triggered, result=result, label=label(card, triggered, result, profile.apps),
                     after=[trigger.removeprefix("policy:") for trigger in card.trigger if trigger.startswith("policy:")],
-                    notes=[])
+                    notes=[], follow=None)
         if row.label == "already followed" and card.kind == "how" and has_wrapper(f"break_{card.key}"):
             task_success, broken = try_wrappers(task_id, profile.roles, card, [f"break_{card.key}"], chosen)
             row.notes.append(describe("break it", task_success, broken))
@@ -88,6 +89,7 @@ def match(task_id, chosen=None):
         if "task" in row.label:
             names = [f"follow_{key}" for key in row.after + [row.card.key] if has_wrapper(f"follow_{key}")]
             task_success, followed = try_wrappers(task_id, profile.roles, row.card, names, chosen)
+            row.follow = (task_success, followed)
             row.notes.append(describe("follow it", task_success, followed))
     return profile, rows
 

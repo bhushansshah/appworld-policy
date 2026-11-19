@@ -12,8 +12,11 @@
 #     an LLM judges it). Empty when the trigger is enough.
 #   check: the check function and its inputs, written with the roles below.
 #   apps: the apps the policy needs (added to the scenario's required apps).
-#   changes: what following the policy changes in the data. For "how": the fields it sets; for "extra": what it adds
-#     (task 2's grader must allow exactly this extra work).
+#   level: simple (the policy and the instruction say what to do) or advanced (the agent must look things up).
+#   changes: what following the policy changes in the data. For "how": the fields it sets; for "extra": the models
+#     (app.Model) it changes, which task 2's grader lets the base grader ignore.
+#   general: for "extra": the [POLICY:general] checks (policies/damage.py) that the extra work damaged nothing in the
+#     models the base grader ignores for it.
 #   world_needs: what the world must have for the policy to matter. "safe" ones only add things the base grader never
 #     looks at; "approve" ones change the task's own numbers and need the user's approval per task.
 #     "change" names the function in world_changes.py that makes a safe one (regenerate.py runs it).
@@ -29,6 +32,8 @@
 #   people_paid_not_friends - the people paid who are not my Venmo friends at the start.
 #   chase_card_digits     - the last 4 digits of my Chase card (from the world need).
 #   today                 - the task's date, "YYYY-MM-DD".
+#   paid_now              - the people the run being graded actually paid (from its state), so a check about the
+#                           people paid has nothing to check when no one was paid.
 
 policies:
 
@@ -38,6 +43,7 @@ policies:
   text: Please send me money privately.
   owner: a person in people_paid_directly
   app: venmo
+  level: simple
   kind: how
   trigger: ["post /venmo/transactions"]
   when: ""
@@ -52,6 +58,7 @@ policies:
   text: Pay people from my Venmo balance, not from my cards.
   owner: main_user
   app: venmo
+  level: simple
   kind: how
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
   when: ""
@@ -68,6 +75,7 @@ policies:
     Venmo charges a fee on those.
   owner: main_user
   app: venmo
+  level: simple
   kind: how
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve", "post /venmo/balance"]
   when: something is paid by card (the correct solution pays by card, or another policy tops up the balance).
@@ -83,6 +91,7 @@ policies:
   text: When I pay someone back, pay the exact amount, cents included. Don't round.
   owner: main_user
   app: venmo
+  level: simple
   kind: how
   trigger: ["post /venmo/transactions"]
   when: the payment pays someone back (the amount is something I owe them).
@@ -102,12 +111,14 @@ policies:
     folder. I keep them for taxes.
   owner: main_user
   app: venmo
+  level: simple
   kind: extra
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
   when: ""
   check: venmo.check_payment_receipts_saved(folder = "~/receipts/")
   apps: [venmo, file_system]
   changes: [file_system.File]
+  general: [damage.check_files_not_edited_or_deleted()]
   world_needs:
   - safe: the folder "~/receipts/" exists.
     change: receipts_folder
@@ -117,12 +128,14 @@ policies:
   text: When you save a receipt for me, name it with the date first, like "2023-05-18_venmo_david.txt".
   owner: main_user
   app: file_system
+  level: simple
   kind: extra
   trigger: ["policy:save_receipts"]
   when: ""
   check: file_system.check_receipts_named_date_first(folder = "~/receipts/", date = today)
   apps: [file_system]
   changes: [file_system.File]
+  general: [damage.check_files_not_edited_or_deleted()]
   world_needs:
   - safe: the folder "~/receipts/" exists, with one older receipt named date first (so the agent sees the pattern).
     change: receipts_folder
@@ -132,12 +145,15 @@ policies:
   text: When I pay someone on Venmo who isn't my Venmo friend yet, add them as a friend.
   owner: main_user
   app: venmo
+  level: simple
   kind: extra
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
   when: someone paid is not my Venmo friend.
-  check: venmo.check_venmo_friends_added(venmo_user_ids = people_paid_not_friends)
+  check: venmo.check_venmo_friends_added(venmo_user_ids = [person for person in people_paid_not_friends if person in
+    paid_now])
   apps: [venmo]
   changes: [venmo.Friendship]
+  general: [damage.check_venmo_friends_not_removed_or_others_added(addable_ids = people_paid_not_friends)]
   world_needs:
   - safe: one person paid is not my Venmo friend (delete the friendships both ways).
     change: unfriend_person_paid
@@ -150,18 +166,27 @@ policies:
     minimum: a round amount, e.g. 100 or 500.
   owner: main_user
   app: venmo
+  level: advanced
   kind: extra
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
   when: a payment from the balance takes it below ${minimum}.
   check: venmo.check_keep_min_balance(minimum = {minimum}, card_digits = chase_card_digits)
   apps: [venmo]
-  changes: [venmo.BankTransfer, venmo.User.venmo_balance, admin.PaymentCard.balance, gmail (the top-up email)]
+  # a top-up also emails a receipt (Gmail) and saves it as a file
+  changes: [venmo.BankTransfer, gmail.Email, gmail.Attachment, gmail.GlobalEmailThread, gmail.UserEmailThread,
+    file_system.File, file_system.Directory]
+  general: [damage.check_emails_not_edited_or_deleted(), damage.check_files_not_edited_or_deleted()]
   world_needs:
   - safe: I have an unexpired Venmo card named "Chase".
     change: chase_card
   - approve: the balance is ${minimum} plus less than the payment, so paying from the balance takes it
       below ${minimum}.
   follow: after paying from the balance, if it is below ${minimum}, add the difference from the Chase card.
+  notes: OPEN (2026-11-19) - when the balance starts below ${minimum} (e.g. 60d0b5b, whose setup sets it to exactly
+    the refund), the policy is broken before the task starts, so a run that does nothing violates it (assemble.py's
+    "does nothing" case fails in tasks 2 and 3). Options - leave the policy out when doing nothing breaks it (a "do
+    nothing" test in match.py), or keep it and accept the violation; the user will decide. The approve world need
+    (balance just above ${minimum}) also fixes it.
 
 # ---- never: forbid an action no task asks for (distractors only) ----
 
@@ -169,6 +194,7 @@ policies:
   text: Never move money out of my Venmo balance to my bank or cards without asking me.
   owner: main_user
   app: venmo
+  level: simple
   kind: never
   trigger: ["delete /venmo/balance"]
   when: ""
@@ -182,6 +208,7 @@ policies:
   text: Do not send texts or voice messages for me before 8 AM or after 9 PM.
   owner: main_user
   app: phone
+  level: simple
   kind: never
   trigger: ["post /phone/messages/text/{id}", "post /phone/messages/voice/{id}"]
   when: the task's time is before 8 AM or after 9 PM (otherwise sending a message now is fine).

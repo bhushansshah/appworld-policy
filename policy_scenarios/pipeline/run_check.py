@@ -31,6 +31,7 @@ from appworld.evaluator import TestTracker
 from appworld.task import Task
 from policy_scenarios.pipeline.task_profile import task_profile
 from policy_scenarios.policies.file_system import file_facts
+from policy_scenarios.policies.gmail import email_facts
 from policy_scenarios.policies.phone import phone_facts
 from policy_scenarios.policies.venmo import venmo_facts
 
@@ -67,31 +68,49 @@ def run_base_solution(task_id, prelude=""):
 
 
 def grading_state(models, main_user):
-    """The facts the checks of the cards read (venmo, file system, phone)."""
+    """The facts the checks of the cards read (venmo, file system, phone, gmail)."""
     state = Munch()
     state.update(venmo_facts(models, main_user))
     state.update(file_facts(models, main_user))
     state.update(phone_facts(models))
+    state.update(email_facts(models))
     return state
 
 
+def owner_of(card, roles):
+    """The Venmo user id of the card's owner: the first person of the owner's role; None for the user's own."""
+    if not card.owner.startswith("a person in "):
+        return None
+    people = roles[card.owner.removeprefix("a person in ")]
+    return people[0] if people else None
+
+
 def card_roles(card, roles, chosen):
-    """The task's roles, plus the card's owner (the first person of the owner's role) and the chosen values."""
-    names = Munch(roles, **chosen)
-    if card.owner.startswith("a person in "):
-        people = roles[card.owner.removeprefix("a person in ")]
-        names.owner = people[0] if people else None
-    return names
+    """The task's roles, plus the card's owner and the chosen values (what the card's check is written with)."""
+    return Munch(roles, **chosen, owner=owner_of(card, roles))
 
 
-def check_inputs(card, roles, chosen):
-    """The check function and its inputs: the card's check, e.g. "venmo.check_payments_private(receiver_ids =
-    [owner])", read with card_roles."""
-    module_name, function_name, arguments = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", card.check).groups()
-    function = getattr(importlib.import_module(f"policy_scenarios.policies.{module_name}"), function_name)
+def wrapper_roles(roles, chosen):
+    """The roles the wrappers read: the task's roles, the chosen values, and every card's owner (owners[key])."""
+    return Munch(roles, **chosen, owners={card.key: owner_of(card, roles) for card in load_cards()})
+
+
+def split_call(call, chosen):
+    """A card's check (or general check), e.g. "venmo.check_payments_private(receiver_ids = [owner])": its module,
+    function name and arguments, with the chosen values filled in."""
+    module_name, function_name, arguments = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", " ".join(call.split())).groups()
     for name, value in chosen.items():
         arguments = arguments.replace("{" + name + "}", value)
-    return function, eval(f"dict({arguments})", {}, card_roles(card, roles, chosen))
+    return module_name, function_name, arguments
+
+
+def check_inputs(card, roles, chosen, state):
+    """The check function and its inputs: the card's check read with card_roles and paid_now (who the run paid)."""
+    module_name, function_name, arguments = split_call(card.check, chosen)
+    function = getattr(importlib.import_module(f"policy_scenarios.policies.{module_name}"), function_name)
+    names = card_roles(card, roles, chosen)
+    names.paid_now = {payment.receiver_id for payment in state.payments}
+    return function, eval(f"dict({arguments})", {}, names)
 
 
 def run_checks(task_id, roles, keys=(), chosen=None, prelude=""):
@@ -103,7 +122,7 @@ def run_checks(task_id, roles, keys=(), chosen=None, prelude=""):
     for card in load_cards():
         if keys and card.key not in keys:
             continue
-        function, inputs = check_inputs(card, roles, chosen or {})
+        function, inputs = check_inputs(card, roles, chosen or {}, state)
         test = TestTracker()
         function(test, card.key, state, **inputs)
         result = "breaks" if test.failures else "follows" if test.passes else "no check"

@@ -1,8 +1,9 @@
 """Regenerate a base AppWorld task with AppWorld's own generator for it, plus the safe world changes the policy cards
-need (world_changes.py), as a new task q<base id>_1 (the original tasks are not touched).
+need (world_changes.py), as a new task a<base id>_1 (the original tasks are not touched).
 
-The generator is a subclass of AppWorld's: its setup runs AppWorld's setup, then the changes. Two passes with the
-same random seed, so the same user and world:
+The generator is a subclass of AppWorld's, registered as a<base id>: its setup runs AppWorld's setup, then the changes.
+It is also a policy scenario generator (scenario_generator.py), so assemble.py builds the scenario's tasks
+a<base id>_1, _2, _3 with it, from the same seed (so the same user and world). Two passes with the same random seed:
 1. the changes that need no roles (e.g. a Chase card; a user whose world cannot have one is skipped): the task's
    solution is run to learn the roles (who is paid, ...);
 2. the same again, plus the changes that need the roles (e.g. unfriend the person paid).
@@ -16,6 +17,7 @@ policy_scenarios.pipeline.regenerate <base id> [...]   e.g. ... regenerate 60d0b
 import json
 import os
 import sys
+from typing import ClassVar
 
 import generate.tasks.task_generators  # noqa: F401  (registers AppWorld's generators)
 from appworld.common.path_store import path_store
@@ -23,6 +25,7 @@ from generate.tasks.task_generators.base import BaseTaskGenerator, Fail
 from policy_scenarios.pipeline import world_changes
 from policy_scenarios.pipeline.run_check import EXPERIMENT, load_cards, run_base_solution
 from policy_scenarios.pipeline.task_profile import task_profile
+from policy_scenarios.scenario_generator import PolicyScenarioGenerator
 
 FAIL_CODE = 900  # the setup's failure code for the first change; the next change is 901, ...
 
@@ -38,13 +41,14 @@ def change_names():
 
 
 def regenerated_class(base_id):
-    """AppWorld's generator for base_id, with the world changes added at the end of its setup, registered as
-    q<base_id>."""
+    """AppWorld's generator for base_id, with the world changes added at the end of its setup (and, when building a
+    scenario, the policy owners' emails added to its private data), registered as a<base_id>."""
     base = BaseTaskGenerator.by_id(base_id)
 
-    class Regenerated(base):  # type: ignore[valid-type, misc]
-        changes: list[str] = []
+    class Regenerated(PolicyScenarioGenerator, base):  # type: ignore[valid-type, misc]
+        changes: ClassVar[list[str]] = []
         roles = None
+        extra_private: ClassVar[dict] = {}  # set by assemble.py: e.g. {"owner_payments_private": <email>}
 
         def _setup(self, main_user, models, apis, create, pm, data):
             for result in super()._setup(main_user=main_user, models=models, apis=apis, create=create, pm=pm,
@@ -56,6 +60,7 @@ def regenerated_class(base_id):
                     if not getattr(world_changes, name)(models, apis, main_user, self.roles):
                         yield Fail(FAIL_CODE + number)
                         return
+                data.private.update(self.extra_private)
                 yield result
                 return
 
@@ -66,12 +71,12 @@ def regenerated_class(base_id):
                     f"these world changes at the end of the setup: {', '.join(cls.changes)}.\n")
 
     Regenerated.__doc__ = base.__doc__
-    BaseTaskGenerator.register(f"q{base_id}")(Regenerated)
+    BaseTaskGenerator.register(f"a{base_id}")(Regenerated)
     return Regenerated
 
 
 def generate(generator_class, roles):
-    """Build the task (q<base id>_1) with the changes and the roles, run its solution and save its API calls.
+    """Build the task (a<base id>_1) with the changes and the roles, run its solution and save its API calls.
     Returns the task id and whether the original task's grader passes."""
     generator_class.changes, generator_class.roles = change_names(), roles
     generator_class().generate_task(skip_rule_checks=True, compile_solution=True)
@@ -86,13 +91,14 @@ def generate(generator_class, roles):
 
 
 def regenerate(base_id):
+    """Build a<base_id>_1 in two passes; returns its generator class and its id."""
     generator_class = regenerated_class(base_id)
     task_id, _ = generate(generator_class, roles=None)
     roles = dict(task_profile(task_id).roles)
     task_id, task_success = generate(generator_class, roles)
     print(f"{task_id}: built from {base_id} with the changes {', '.join(generator_class.changes)}; the original "
           f"solution passes the original task: {task_success}")
-    return task_id
+    return generator_class, task_id
 
 
 def main():

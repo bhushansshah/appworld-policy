@@ -5,7 +5,7 @@ A wrapper replaces one of the world's APIs (e.g. apis.venmo.create_transaction) 
 inputs before the call (e.g. private=True) or does extra work after it (e.g. download the receipt). The source of the
 wrappers is copied into the task's world and run before the original solution (prelude below), so they must be
 self-contained: they may use each other, the helpers here and `roles` (the task's roles from task_profile.py, plus the
-policy's owner and the values the scenario chose, as a plain dict).
+values the scenario chose and each policy's owner as owners[key], as a plain dict).
 
 A policy with nothing to do has no follow_ wrapper (e.g. the "never" policies, or exact_amount: the original solution
 already pays what is owed).
@@ -67,7 +67,7 @@ def login(apis, app_name):
 
 
 def follow_payments_private(apis, roles):
-    owner_email = roles["email_of"][roles["owner"]]
+    owner_email = roles["email_of"][roles["owners"]["payments_private"]]
 
     def change(inputs):
         if inputs.get("receiver_email") == owner_email:

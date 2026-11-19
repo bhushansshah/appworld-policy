@@ -266,9 +266,12 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
         return f"{EVALUATION_HEADER}\n\n{EVALUATE_DEFINITION}{body}\n\n{helpers}\n"
 
 
-def function_body(function: Callable[..., Any]) -> str:
+def function_body(function: Callable[..., Any] | str) -> str:
     """The code inside a function after its docstring (comments are kept). The function must have a docstring (the
-    YAML's steps), so the body starts right after it."""
+    YAML's steps), so the body starts right after it. A string is already the body (written by
+    policy_scenarios/pipeline/assemble.py) and is returned as it is."""
+    if isinstance(function, str):
+        return function
     source = textwrap.dedent(inspect.getsource(function))
     definition = ast.parse(source).body[0]
     first = definition.body[0] if isinstance(definition, ast.FunctionDef) else None
