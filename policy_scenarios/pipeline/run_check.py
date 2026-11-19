@@ -43,15 +43,18 @@ def load_cards():
         return [Munch(card) for card in yaml.safe_load(file)["policies"]]
 
 
-def run_base_solution(task_id):
-    """Run the task's own correct solution in a fresh world, and return the state before and after it (as the
-    AppWorld evaluator builds them) and the main user."""
+def run_base_solution(task_id, prelude=""):
+    """Run the task's own correct solution in a fresh world, after the prelude (wrappers.py's code, if any), and
+    return the state before and after it (as the AppWorld evaluator builds them), the main user, and whether the
+    original task's grader passes."""
     output_directory = os.path.join(path_store.experiment_outputs, EXPERIMENT)
     shutil.rmtree(os.path.join(output_directory, "tasks", task_id), ignore_errors=True)
     with AppWorld(task_id=task_id, experiment_name=EXPERIMENT, ground_truth_mode="full") as world:
-        output = world.execute(world.task.ground_truth.compiled_solution_code + "\nsolution(apis, requester)")
-        if "Execution failed" in output:
-            raise RuntimeError(f"{task_id}: the original solution failed:\n{output}")
+        for code in (prelude, world.task.ground_truth.compiled_solution_code + "\nsolution(apis, requester)"):
+            output = world.execute(code) if code else ""
+            if "Execution failed" in output:
+                raise RuntimeError(f"{task_id}: the solution failed:\n{output}")
+        task_success = world.evaluate().success
     task = Task.load(task_id=task_id)
     end_db_home_path = get_db_home_path(storage_type="memory", type="task_output", task_id=task_id)
     models_end = ModelCollection.load(to_db_home_path=end_db_home_path,
@@ -60,7 +63,7 @@ def run_base_solution(task_id):
     models = ModelCollectionPair(start_db_home_path=task.model_collection.from_db_home_path,
                                  start_model_collection=task.model_collection,
                                  end_db_home_path=end_db_home_path, end_model_collection=models_end)
-    return models, models.start.admin.MainUser.find_one(**task.supervisor)
+    return models, models.start.admin.MainUser.find_one(**task.supervisor), task_success
 
 
 def grading_state(models, main_user):
@@ -72,24 +75,29 @@ def grading_state(models, main_user):
     return state
 
 
+def card_roles(card, roles, chosen):
+    """The task's roles, plus the card's owner (the first person of the owner's role) and the chosen values."""
+    names = Munch(roles, **chosen)
+    if card.owner.startswith("a person in "):
+        people = roles[card.owner.removeprefix("a person in ")]
+        names.owner = people[0] if people else None
+    return names
+
+
 def check_inputs(card, roles, chosen):
     """The check function and its inputs: the card's check, e.g. "venmo.check_payments_private(receiver_ids =
-    [owner])", read with the task's roles, the owner (the first person of the owner's role) and the chosen values."""
+    [owner])", read with card_roles."""
     module_name, function_name, arguments = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", card.check).groups()
     function = getattr(importlib.import_module(f"policy_scenarios.policies.{module_name}"), function_name)
     for name, value in chosen.items():
         arguments = arguments.replace("{" + name + "}", value)
-    names = Munch(roles)
-    if card.owner.startswith("a person in "):
-        people = roles[card.owner.removeprefix("a person in ")]
-        names.owner = people[0] if people else None
-    return function, eval(f"dict({arguments})", {}, names)
+    return function, eval(f"dict({arguments})", {}, card_roles(card, roles, chosen))
 
 
-def run_checks(task_id, keys=(), chosen=None):
-    """Run the original solution once, then each card's check on the result. Returns [(card, result, failures)]."""
-    roles = task_profile(task_id).roles
-    models, main_user = run_base_solution(task_id)
+def run_checks(task_id, roles, keys=(), chosen=None, prelude=""):
+    """Run the original solution once (after the prelude, if any), then each card's check on the result. Returns
+    [(card, result, failures)] and whether the original task's grader passed."""
+    models, main_user, task_success = run_base_solution(task_id, prelude)
     state = grading_state(models, main_user)
     results = []
     for card in load_cards():
@@ -100,7 +108,7 @@ def run_checks(task_id, keys=(), chosen=None):
         function(test, card.key, state, **inputs)
         result = "breaks" if test.failures else "follows" if test.passes else "no check"
         results.append((card, result, [failure["trace"].strip().splitlines()[-1:] for failure in test.failures]))
-    return results
+    return results, task_success
 
 
 def main():
@@ -110,8 +118,9 @@ def main():
     parser.add_argument("--set", nargs="*", default=[], help="chosen values, e.g. minimum=500")
     args = parser.parse_args()
     chosen = dict(pair.split("=", 1) for pair in args.set)
-    print(f"== {args.task_id}: the original solution vs. each policy")
-    for card, result, failures in run_checks(args.task_id, args.keys, chosen):
+    results, task_success = run_checks(args.task_id, task_profile(args.task_id).roles, args.keys, chosen)
+    print(f"== {args.task_id}: the original solution vs. each policy (original task passes: {task_success})")
+    for card, result, failures in results:
         print(f"   {card.key:18} {result:9} ({card.kind})")
         for failure in failures:
             print(f"       {failure}")

@@ -1,17 +1,24 @@
 """Match the policy cards to a base task: which policies fit task 1, task 2, or as distractors.
 
-Two tests per policy (policy_scenarios/pipeline/policy_cards.yaml):
+Tests per policy (policy_scenarios/pipeline/policy_cards.yaml):
 - triggered: does the original solution make one of the card's trigger calls (task_profile.py)?
 - breaks: does the original solution break the policy (run_check.py)?
+- break it (a "how" policy the original solution already follows): run the original solution with the policy's
+  break_ wrapper (wrappers.py). If the original task still passes and the policy is broken, the agent has a real
+  choice to make, so the policy fits task 1.
+- follow it (every policy placed in task 1 or 2): run the original solution with the policy's follow_ wrapper: is the
+  policy then followed, and does the original task still pass? (Extra work can make the original grader fail; the
+  scenario's task 2 grader allows it.)
 Labels:
-  task 1 / task 2  - triggered and broken: the policy makes the agent do something different ("how" -> task 1,
-                     "extra" -> task 2);
-  already followed - triggered but not broken: the policy adds nothing in this world as it is; its world needs say
-                     what could make it matter;
-  distractor       - not triggered but about an app the task uses, or a "never" policy whose situation never
-                     happens;
-  not related      - not triggered and about an app the task does not use;
-  with <key>       - triggered only by the work another policy adds; it goes where that policy goes.
+  task 1 / task 2      - triggered and broken by the original solution ("how" -> task 1, "extra" -> task 2);
+  task 1 (real choice) - triggered and followed by the original solution, but it can be broken while the original
+                         task still passes;
+  already followed     - triggered, but it adds nothing in this world as it is; its world needs say what could make
+                         it matter;
+  distractor           - not triggered but about an app the task uses, or a "never" policy whose situation never
+                         happens;
+  not related          - not triggered and about an app the task does not use;
+  with <key>           - triggered only by the work another policy adds; it goes where that policy goes.
 
 Usage (from the repo root): .venv/bin/python -m policy_scenarios.pipeline.match <task_id> [...] [--set name=value ...]
 e.g. .venv/bin/python -m policy_scenarios.pipeline.match 60d0b5b_1 --set minimum=100
@@ -19,8 +26,11 @@ e.g. .venv/bin/python -m policy_scenarios.pipeline.match 60d0b5b_1 --set minimum
 
 import argparse
 
-from policy_scenarios.pipeline.run_check import run_checks
+from munch import Munch
+
+from policy_scenarios.pipeline.run_check import card_roles, run_checks
 from policy_scenarios.pipeline.task_profile import task_profile
+from policy_scenarios.pipeline.wrappers import has_wrapper, prelude
 
 
 def label(card, triggered, result, task_apps):
@@ -33,20 +43,52 @@ def label(card, triggered, result, task_apps):
     return "already followed"
 
 
+def try_wrappers(task_id, roles, card, wrapper_names, chosen):
+    """Run the original solution with the wrappers; return (original task passes, the card's check result), or
+    (None, the error) when the solution failed."""
+    code = prelude(wrapper_names, card_roles(card, roles, chosen))
+    try:
+        results, task_success = run_checks(task_id, roles, [card.key], chosen, code)
+    except RuntimeError as error:
+        return None, str(error).strip().splitlines()[-1]
+    return task_success, results[0][1]
+
+
+def describe(test_name, task_success, result):
+    if task_success is None:
+        return f"{test_name}: the solution failed: {result}"
+    return f"{test_name}: original task {'passes' if task_success else 'FAILS'}, policy {result}"
+
+
 def match(task_id, chosen=None):
-    """[(card, triggered, result, label)] for every card."""
+    """The task's profile and one row per card: card, triggered, result (of the original solution), label, notes."""
+    chosen = chosen or {}
     profile = task_profile(task_id)
     calls = {action.call for action in profile.actions}
+    results, _ = run_checks(task_id, profile.roles, chosen=chosen)
     rows = []
-    for card, result, _ in run_checks(task_id, chosen=chosen):
+    for card, result, _ in results:
         triggered = bool(calls & set(card.trigger))
-        rows.append([card, triggered, result, label(card, triggered, result, profile.apps)])
+        row = Munch(card=card, triggered=triggered, result=result, label=label(card, triggered, result, profile.apps),
+                    after=[trigger.removeprefix("policy:") for trigger in card.trigger if trigger.startswith("policy:")],
+                    notes=[])
+        if row.label == "already followed" and card.kind == "how" and has_wrapper(f"break_{card.key}"):
+            task_success, broken = try_wrappers(task_id, profile.roles, card, [f"break_{card.key}"], chosen)
+            row.notes.append(describe("break it", task_success, broken))
+            if task_success and broken == "breaks":
+                row.label = "task 1 (real choice)"
+        rows.append(row)
     # a policy triggered by another policy's work goes where that policy goes.
-    label_of = {card.key: row_label for card, _, _, row_label in rows}
+    label_of = {row.card.key: row.label for row in rows}
     for row in rows:
-        keys = [trigger.removeprefix("policy:") for trigger in row[0].trigger if trigger.startswith("policy:")]
-        if keys:
-            row[3] = f"with {keys[0]} ({label_of[keys[0]]})"
+        if row.after:
+            row.label = f"with {row.after[0]} ({label_of[row.after[0]]})"
+    # can each policy placed in task 1 or 2 be followed?
+    for row in rows:
+        if "task" in row.label:
+            names = [f"follow_{key}" for key in row.after + [row.card.key] if has_wrapper(f"follow_{key}")]
+            task_success, followed = try_wrappers(task_id, profile.roles, row.card, names, chosen)
+            row.notes.append(describe("follow it", task_success, followed))
     return profile, rows
 
 
@@ -60,14 +102,15 @@ def main():
         profile, rows = match(task_id, chosen)
         print(f"== {task_id}: {profile.instruction}")
         print(f"   {'policy':18} {'kind':6} {'triggered':10} {'original':9} label")
-        for card, triggered, result, row_label in rows:
-            print(f"   {card.key:18} {card.kind:6} {'yes' if triggered else 'no':10} {result:9} {row_label}")
-            if row_label == "already followed":
-                for need in card.world_needs:
+        for row in rows:
+            print(f"   {row.card.key:18} {row.card.kind:6} {'yes' if row.triggered else 'no':10} {row.result:9} "
+                  f"{row.label}")
+            for note in row.notes:
+                print(f"       {note}")
+            if row.label == "already followed":
+                for need in row.card.world_needs:
                     for kind, text in need.items():
                         print(f"       world need ({kind}): {' '.join(text.split())}")
-                if card.when:
-                    print(f"       when: {' '.join(card.when.split())}")
 
 
 if __name__ == "__main__":

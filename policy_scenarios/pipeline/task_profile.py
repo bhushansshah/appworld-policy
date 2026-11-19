@@ -64,8 +64,9 @@ def task_profile(task_id):
             amount_paid[person_id] = round(amount_paid.get(person_id, 0) + amount, 2)
         friend_ids = {friendship.friend_id for friendship in venmo.Friendship.find_all(user_id=my_id)}
         chase_card = venmo.PaymentCard.find_one(user_id=my_id, card_name="Chase")  # None until a world need adds it
-        names = {person_id: f"{user.first_name} {user.last_name}"
-                 for person_id in amount_paid for user in [venmo.User.by_id(person_id)]}
+        people = {person_id: venmo.User.by_id(person_id) for person_id in amount_paid}
+        names = {person_id: f"{user.first_name} {user.last_name}" for person_id, user in people.items()}
+        email_of = {person_id: user.email for person_id, user in people.items()}
     finally:
         CachedDBHandler.reset(key_substring=memory_db_home)
     roles = Munch(
@@ -74,6 +75,7 @@ def task_profile(task_id):
         amount_paid=amount_paid,
         people_paid_not_friends=sorted(set(amount_paid) - friend_ids),
         chase_card_digits=str(chase_card.card_number)[-4:] if chase_card else None,
+        email_of=email_of,
         today=specs["datetime"][:10],
     )
     return Munch(task_id=task_id, instruction=specs["instruction"], datetime=specs["datetime"],
