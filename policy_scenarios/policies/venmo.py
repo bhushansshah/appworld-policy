@@ -104,10 +104,14 @@ def check_payments_private(test, key, state, receiver_ids):
 
 def check_payments_from_balance(test, key, state):
     """Policy: Pay people from my Venmo balance, not from my cards.
-    Checks: no new payment of mine was paid with a card."""
-    require(state, "payments")
+    Checks: no new payment of mine was paid with a card, and my cards were charged nothing beyond balance top-ups (an
+    approved request paid with a card shows only as a charge on the card)."""
+    require(state, "payments", "top_ups", "card_debits")
+    card_paid = round(sum(amount for amount in state.card_debits.values() if amount > 0)
+                      - sum(top_up.amount for top_up in state.top_ups), 2)
     with test(f"[POLICY:{key}] pay people from my Venmo balance, not from a card"):
         test.case([payment.card for payment in state.payments if payment.card], "==", [])
+        test.case(card_paid, "<=", 0.01)
 
 
 def check_exact_payback(test, key, state, amounts_owed):

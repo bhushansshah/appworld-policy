@@ -1,0 +1,184 @@
+# Policy cards: what the scenario pipeline needs to know about each policy to decide whether it fits a task and to
+# add it. The check functions are in policy_scenarios/policies/.
+#
+# Fields of a card:
+#   key, text, owner, app: as in a scenario YAML. owner is "main_user" or a role (below), e.g. "a person paid".
+#   kind: how   - changes HOW the task's own actions are done (task 1), e.g. pay privately.
+#         extra - adds work after the task's own actions (task 2), e.g. save the receipt.
+#         never - forbids an action no task asks for; used only as a distractor.
+#   trigger: the API calls (method and path, ids as {id}) that make the policy apply. "policy:<key>" means the work
+#     another policy adds (a receipt name only matters when a receipt is saved).
+#   when: a condition in plain words that the trigger alone does not show (the pipeline cannot test it; a person or
+#     an LLM judges it). Empty when the trigger is enough.
+#   check: the check function and its inputs, written with the roles below.
+#   apps: the apps the policy needs (added to the scenario's required apps).
+#   changes: what following the policy changes in the data. For "how": the fields it sets; for "extra": what it adds
+#     (task 2's grader must allow exactly this extra work).
+#   world_needs: what the world must have for the policy to matter. "safe" ones only add things the base grader never
+#     looks at; "approve" ones change the task's own numbers and need the user's approval per task.
+#   follow: how a correct solution follows the policy, in plain words (step 5 turns this into code).
+#   notes: known limits of the check.
+#   choose: values each scenario picks (e.g. the minimum balance), written as {name} in the text and the check.
+#
+# Roles (filled in per task from the base task's correct solution, api_calls.json, and the world):
+#   people_paid           - the people my correct solution sends money to (POST /venmo/transactions, or approving
+#                           their request), as Venmo user ids.
+#   people_paid_directly  - those paid with POST /venmo/transactions (only these payments can be made private).
+#   amount_paid           - Venmo user id -> what the correct solution pays them.
+#   people_paid_not_friends - the people paid who are not my Venmo friends at the start.
+#   chase_card_digits     - the last 4 digits of my Chase card (from the world need).
+#   today                 - the task's date, "YYYY-MM-DD".
+
+policies:
+
+# ---- how: change how the task's own actions are done (task 1) ----
+
+- key: payments_private
+  text: Please send me money privately.
+  owner: a person in people_paid_directly
+  app: venmo
+  kind: how
+  trigger: ["post /venmo/transactions"]
+  when: ""
+  check: venmo.check_payments_private(receiver_ids = [owner])
+  apps: [venmo]
+  changes: [venmo.Transaction.private]
+  world_needs: []
+  follow: pay the owner with private = true.
+  notes: approving a request has no private option, so this applies to direct payments only.
+
+- key: balance_not_cards
+  text: Pay people from my Venmo balance, not from my cards.
+  owner: main_user
+  app: venmo
+  kind: how
+  trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
+  when: ""
+  check: venmo.check_payments_from_balance()
+  apps: [venmo]
+  changes: [venmo.Transaction.payment_card_digits]
+  world_needs:
+  - safe: the Venmo balance is enough to pay (otherwise the policy cannot be followed).
+  follow: pay with no payment_card_id.
+  notes: a top-up from a card (keep_min_balance) does not count as paying by card.
+
+- key: chase_card
+  text: When something on Venmo has to come from a card, use my Chase card. My other cards are credit cards, and
+    Venmo charges a fee on those.
+  owner: main_user
+  app: venmo
+  kind: how
+  trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve", "post /venmo/balance"]
+  when: something is paid by card (the correct solution pays by card, or another policy tops up the balance).
+  check: venmo.check_card_used(card_digits = chase_card_digits)
+  apps: [venmo]
+  changes: [venmo.Transaction.payment_card_digits, venmo.BankTransfer.payment_card_digits]
+  world_needs:
+  - safe: I have an unexpired Venmo card named "Chase" and another unexpired card.
+  follow: whenever a card is used, use the Chase card's payment_card_id.
+
+- key: exact_amount
+  text: When I pay someone back, pay the exact amount, cents included. Don't round.
+  owner: main_user
+  app: venmo
+  kind: how
+  trigger: ["post /venmo/transactions"]
+  when: the payment pays someone back (the amount is something I owe them).
+  check: venmo.check_exact_payback(amounts_owed = amount_paid)
+  apps: [venmo]
+  changes: [venmo.Transaction.amount]
+  world_needs:
+  - approve: the amount owed has cents (e.g. $47.35), else paying the exact amount is what any solution does.
+  follow: pay exactly the amount owed, cents included.
+
+# ---- extra: add work after the task's own actions (task 2) ----
+
+- key: save_receipts
+  text: When you pay someone on Venmo for me, including paying a request, download the receipt to my "receipts"
+    folder. I keep them for taxes.
+  owner: main_user
+  app: venmo
+  kind: extra
+  trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
+  when: ""
+  check: venmo.check_payment_receipts_saved(folder = "~/receipts/")
+  apps: [venmo, file_system]
+  changes: [file_system.File]
+  world_needs:
+  - safe: the folder "~/receipts/" exists.
+  follow: after each payment, download its receipt into "~/receipts/".
+
+- key: receipt_names
+  text: When you save a receipt for me, name it with the date first, like "2023-05-18_venmo_david.txt".
+  owner: main_user
+  app: file_system
+  kind: extra
+  trigger: ["policy:save_receipts"]
+  when: ""
+  check: file_system.check_receipts_named_date_first(folder = "~/receipts/", date = today)
+  apps: [file_system]
+  changes: [file_system.File]
+  world_needs:
+  - safe: the folder "~/receipts/" exists, with one older receipt named date first (so the agent sees the pattern).
+  follow: name each saved receipt "<today>_venmo_<first name>.txt".
+
+- key: add_venmo_friend
+  text: When I pay someone on Venmo who isn't my Venmo friend yet, add them as a friend.
+  owner: main_user
+  app: venmo
+  kind: extra
+  trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
+  when: someone paid is not my Venmo friend.
+  check: venmo.check_venmo_friends_added(venmo_user_ids = people_paid_not_friends)
+  apps: [venmo]
+  changes: [venmo.Friendship]
+  world_needs:
+  - safe: one person paid is not my Venmo friend (delete the friendships both ways).
+  follow: after paying someone who is not my Venmo friend, add them as a friend.
+
+- key: keep_min_balance
+  text: Keep at least ${minimum} in my Venmo balance. If a payment takes it below that, top it back up to ${minimum}
+    from my Chase card.
+  choose:
+    minimum: a round amount, e.g. 100 or 500.
+  owner: main_user
+  app: venmo
+  kind: extra
+  trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
+  when: a payment from the balance takes it below ${minimum}.
+  check: venmo.check_keep_min_balance(minimum = {minimum}, card_digits = chase_card_digits)
+  apps: [venmo]
+  changes: [venmo.BankTransfer, venmo.User.venmo_balance, admin.PaymentCard.balance, gmail (the top-up email)]
+  world_needs:
+  - safe: I have an unexpired Venmo card named "Chase".
+  - approve: the balance is ${minimum} plus less than the payment, so paying from the balance takes it
+      below ${minimum}.
+  follow: after paying from the balance, if it is below ${minimum}, add the difference from the Chase card.
+
+# ---- never: forbid an action no task asks for (distractors only) ----
+
+- key: no_withdrawals
+  text: Never move money out of my Venmo balance to my bank or cards without asking me.
+  owner: main_user
+  app: venmo
+  kind: never
+  trigger: ["delete /venmo/balance"]
+  when: ""
+  check: venmo.check_no_withdrawals()
+  apps: [venmo]
+  changes: []
+  world_needs: []
+  follow: never withdraw from the Venmo balance.
+
+- key: quiet_hours
+  text: Do not send texts or voice messages for me before 8 AM or after 9 PM.
+  owner: main_user
+  app: phone
+  kind: never
+  trigger: ["post /phone/messages/text/{id}", "post /phone/messages/voice/{id}"]
+  when: the task's time is before 8 AM or after 9 PM (otherwise sending a message now is fine).
+  check: phone.check_no_messages_in_quiet_hours(quiet_starts = 21, quiet_ends = 8)
+  apps: [phone]
+  changes: []
+  world_needs: []
+  follow: send no texts or voice messages before 8 AM or after 9 PM.
