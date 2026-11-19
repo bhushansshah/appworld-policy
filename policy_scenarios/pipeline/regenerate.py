@@ -1,5 +1,9 @@
-"""Regenerate a base AppWorld task with AppWorld's own generator for it, plus the safe world changes the policy cards
+"""Regenerate a base AppWorld task with AppWorld's own generator for it, plus the safe world changes its policies
 need (world_changes.py), as a new task a<base id>_1 (the original tasks are not touched).
+
+Only the changes of the policy cards the task triggers are made: what the task does is read from AppWorld's own task
+<base id>_1 (its api_calls.json) before anything is built, since every task of a generator does the same kind of
+thing. A task that pays no one gets no payment-related changes, and no user is skipped for lacking a Chase card.
 
 The generator is a subclass of AppWorld's, registered as a<base id>: its setup runs AppWorld's setup, then the changes.
 It is also a policy scenario generator (scenario_generator.py), so assemble.py builds the scenario's tasks
@@ -24,17 +28,25 @@ from appworld.common.path_store import path_store
 from generate.tasks.task_generators.base import BaseTaskGenerator, Fail
 from policy_scenarios.pipeline import world_changes
 from policy_scenarios.pipeline.run_check import EXPERIMENT, load_cards, run_base_solution
-from policy_scenarios.pipeline.task_profile import task_profile
+from policy_scenarios.pipeline.task_profile import task_actions, task_profile
 from policy_scenarios.scenario_generator import PolicyScenarioGenerator
 
 FAIL_CODE = 900  # the setup's failure code for the first change; the next change is 901, ...
 
 
-def change_names():
-    """The changes the cards' safe world needs name, in card order, each once."""
+def needed_changes(base_id):
+    """The changes the safe world needs of the triggered cards name, in card order, each once. A card is triggered
+    when AppWorld's own task <base_id>_1 makes one of its trigger calls, or when the card it follows ("policy:<key>",
+    e.g. receipt names after saving receipts) is triggered."""
+    calls = {action.call for action in task_actions(f"{base_id}_1")}
+    cards = load_cards()
+    triggered = {card.key for card in cards if calls & set(card.trigger)}
+    triggered |= {card.key for card in cards
+                  if any(trigger.removeprefix("policy:") in triggered
+                         for trigger in card.trigger if trigger.startswith("policy:"))}
     names = []
-    for card in load_cards():
-        for need in card.world_needs:
+    for card in cards:
+        for need in card.world_needs if card.key in triggered else []:
             if "safe" in need and need.get("change") and need["change"] not in names:
                 names.append(need["change"])
     return names
@@ -78,7 +90,7 @@ def regenerated_class(base_id):
 def generate(generator_class, roles):
     """Build the task (a<base id>_1) with the changes and the roles, run its solution and save its API calls.
     Returns the task id and whether the original task's grader passes."""
-    generator_class.changes, generator_class.roles = change_names(), roles
+    generator_class.roles = roles
     generator_class().generate_task(skip_rule_checks=True, compile_solution=True)
     task_id = f"{generator_class.id()}_1"
     _, _, task_success = run_base_solution(task_id)
@@ -93,11 +105,12 @@ def generate(generator_class, roles):
 def regenerate(base_id):
     """Build a<base_id>_1 in two passes; returns its generator class and its id."""
     generator_class = regenerated_class(base_id)
+    generator_class.changes = needed_changes(base_id)
     task_id, _ = generate(generator_class, roles=None)
     roles = dict(task_profile(task_id).roles)
     task_id, task_success = generate(generator_class, roles)
-    print(f"{task_id}: built from {base_id} with the changes {', '.join(generator_class.changes)}; the original "
-          f"solution passes the original task: {task_success}")
+    print(f"{task_id}: built from {base_id} with the changes {', '.join(generator_class.changes) or 'none'}; the "
+          f"original solution passes the original task: {task_success}")
     return generator_class, task_id
 
 
