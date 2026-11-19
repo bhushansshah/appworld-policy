@@ -109,8 +109,8 @@ def main():
                 print(f"       {note}")
             if row.label == "already followed":
                 for need in row.card.world_needs:
-                    for kind, text in need.items():
-                        print(f"       world need ({kind}): {' '.join(text.split())}")
+                    kind = "safe" if "safe" in need else "approve"
+                    print(f"       world need ({kind}): {' '.join(need[kind].split())}")
 
 
 if __name__ == "__main__":

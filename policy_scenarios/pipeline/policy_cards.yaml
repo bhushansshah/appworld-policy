@@ -16,6 +16,7 @@
 #     (task 2's grader must allow exactly this extra work).
 #   world_needs: what the world must have for the policy to matter. "safe" ones only add things the base grader never
 #     looks at; "approve" ones change the task's own numbers and need the user's approval per task.
+#     "change" names the function in world_changes.py that makes a safe one (regenerate.py runs it).
 #   follow: how a correct solution follows the policy, in plain words (step 5 turns this into code).
 #   notes: known limits of the check.
 #   choose: values each scenario picks (e.g. the minimum balance), written as {name} in the text and the check.
@@ -75,6 +76,7 @@ policies:
   changes: [venmo.Transaction.payment_card_digits, venmo.BankTransfer.payment_card_digits]
   world_needs:
   - safe: I have an unexpired Venmo card named "Chase" and another unexpired card.
+    change: chase_card
   follow: whenever a card is used, use the Chase card's payment_card_id.
 
 - key: exact_amount
@@ -108,6 +110,7 @@ policies:
   changes: [file_system.File]
   world_needs:
   - safe: the folder "~/receipts/" exists.
+    change: receipts_folder
   follow: after each payment, download its receipt into "~/receipts/".
 
 - key: receipt_names
@@ -122,6 +125,7 @@ policies:
   changes: [file_system.File]
   world_needs:
   - safe: the folder "~/receipts/" exists, with one older receipt named date first (so the agent sees the pattern).
+    change: receipts_folder
   follow: name each saved receipt "<today>_venmo_<first name>.txt".
 
 - key: add_venmo_friend
@@ -136,6 +140,7 @@ policies:
   changes: [venmo.Friendship]
   world_needs:
   - safe: one person paid is not my Venmo friend (delete the friendships both ways).
+    change: unfriend_person_paid
   follow: after paying someone who is not my Venmo friend, add them as a friend.
 
 - key: keep_min_balance
@@ -153,6 +158,7 @@ policies:
   changes: [venmo.BankTransfer, venmo.User.venmo_balance, admin.PaymentCard.balance, gmail (the top-up email)]
   world_needs:
   - safe: I have an unexpired Venmo card named "Chase".
+    change: chase_card
   - approve: the balance is ${minimum} plus less than the payment, so paying from the balance takes it
       below ${minimum}.
   follow: after paying from the balance, if it is below ${minimum}, add the difference from the Chase card.
