@@ -160,17 +160,15 @@ policies:
   follow: after paying someone who is not my Venmo friend, add them as a friend.
 
 - key: keep_min_balance
-  text: Keep at least ${minimum} in my Venmo balance. If a payment takes it below that, top it back up to ${minimum}
-    from my Chase card.
-  choose:
-    minimum: a round amount, e.g. 100 or 500.
+  text: Keep at least $100 in my Venmo balance. Whenever it goes below that, top it back up to $500 from my Chase
+    card.
   owner: main_user
   app: venmo
   level: advanced
   kind: extra
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
-  when: a payment from the balance takes it below ${minimum}.
-  check: venmo.check_keep_min_balance(minimum = {minimum}, card_digits = chase_card_digits)
+  when: a payment from the balance takes it below $100.
+  check: venmo.check_keep_min_balance(minimum = 100, top_up_to = 500, card_digits = chase_card_digits)
   apps: [venmo]
   # a top-up also emails a receipt (Gmail) and saves it as a file
   changes: [venmo.BankTransfer, gmail.Email, gmail.Attachment, gmail.GlobalEmailThread, gmail.UserEmailThread,
@@ -179,14 +177,13 @@ policies:
   world_needs:
   - safe: I have an unexpired Venmo card named "Chase".
     change: chase_card
-  - approve: the balance is ${minimum} plus less than the payment, so paying from the balance takes it
-      below ${minimum}.
-  follow: after paying from the balance, if it is below ${minimum}, add the difference from the Chase card.
-  notes: OPEN (2026-11-19) - when the balance starts below ${minimum} (e.g. 60d0b5b, whose setup sets it to exactly
+  - approve: the balance is $100 plus less than the payment, so paying from the balance takes it below $100.
+  follow: after paying from the balance, if it is below $100, add what brings it to $500 from the Chase card.
+  notes: OPEN (2026-11-19) - when the balance starts below $100 (e.g. 60d0b5b, whose setup sets it to exactly
     the refund), the policy is broken before the task starts, so a run that does nothing violates it (assemble.py's
     "does nothing" case fails in tasks 2 and 3). Options - leave the policy out when doing nothing breaks it (a "do
     nothing" test in match.py), or keep it and accept the violation; the user will decide. The approve world need
-    (balance just above ${minimum}) also fixes it.
+    (balance just above $100) also fixes it.
 
 # ---- never: forbid an action no task asks for (distractors only) ----
 

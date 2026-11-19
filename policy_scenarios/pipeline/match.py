@@ -21,7 +21,7 @@ Labels:
   with <key>           - triggered only by the work another policy adds; it goes where that policy goes.
 
 Usage (from the repo root): .venv/bin/python -m policy_scenarios.pipeline.match <task_id> [...] [--set name=value ...]
-e.g. .venv/bin/python -m policy_scenarios.pipeline.match 60d0b5b_1 --set minimum=100
+e.g. .venv/bin/python -m policy_scenarios.pipeline.match 60d0b5b_1
 """
 
 import argparse
@@ -97,7 +97,7 @@ def match(task_id, chosen=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("task_ids", nargs="+")
-    parser.add_argument("--set", nargs="*", default=[], help="chosen values, e.g. minimum=100")
+    parser.add_argument("--set", nargs="*", default=[], help="the values a card lets the scenario choose, as name=value")
     args = parser.parse_args()
     chosen = dict(pair.split("=", 1) for pair in args.set)
     for task_id in args.task_ids:

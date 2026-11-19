@@ -10,7 +10,7 @@ roles (task_profile.py) and prints one of:
 
 Usage (from the repo root): .venv/bin/python -m policy_scenarios.pipeline.run_check <task_id> [<key> ...]
   [--set name=value ...]   (default: all cards; --set gives the values a card lets the scenario choose)
-e.g. .venv/bin/python -m policy_scenarios.pipeline.run_check 60d0b5b_1 --set minimum=500
+e.g. .venv/bin/python -m policy_scenarios.pipeline.run_check 60d0b5b_1
 """
 
 import argparse
@@ -134,7 +134,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("task_id")
     parser.add_argument("keys", nargs="*")
-    parser.add_argument("--set", nargs="*", default=[], help="chosen values, e.g. minimum=500")
+    parser.add_argument("--set", nargs="*", default=[], help="the values a card lets the scenario choose, as name=value")
     args = parser.parse_args()
     chosen = dict(pair.split("=", 1) for pair in args.set)
     results, task_success = run_checks(args.task_id, task_profile(args.task_id).roles, args.keys, chosen)

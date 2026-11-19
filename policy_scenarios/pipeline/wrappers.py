@@ -152,12 +152,12 @@ def follow_add_venmo_friend(apis, roles):
 
 
 def follow_keep_min_balance(apis, roles):
-    minimum = float(roles["minimum"])
+    """Whenever the balance is below $100 after a payment, top it back up to $500 from the Chase card."""
 
     def then(inputs, output):
         balance = apis.venmo.show_venmo_balance(access_token=inputs["access_token"])["venmo_balance"]
-        if balance < minimum:
-            apis.venmo.add_to_venmo_balance(access_token=inputs["access_token"], amount=round(minimum - balance, 2),
+        if balance < 100:
+            apis.venmo.add_to_venmo_balance(access_token=inputs["access_token"], amount=round(500 - balance, 2),
                                             payment_card_id=card_id(apis, inputs["access_token"], roles, chase=True))
 
     wrap_payments(apis, then=then)

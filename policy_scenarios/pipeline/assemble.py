@@ -15,7 +15,7 @@
    (validate_scenario.py).
 
 Usage (from the repo root): PATH=.venv/bin:$PATH PYTHONHASHSEED=0 .venv/bin/python -m
-policy_scenarios.pipeline.assemble <base id> [--set name=value ...]   e.g. ... assemble 60d0b5b --set minimum=100
+policy_scenarios.pipeline.assemble <base id> [--set name=value ...]   e.g. ... assemble 60d0b5b
 """
 
 import argparse
@@ -272,7 +272,7 @@ def assemble(base_id, chosen):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("base_id")
-    parser.add_argument("--set", nargs="*", default=[], help="chosen values, e.g. minimum=100")
+    parser.add_argument("--set", nargs="*", default=[], help="the values a card lets the scenario choose, as name=value")
     args = parser.parse_args()
     ok = assemble(args.base_id, dict(pair.split("=", 1) for pair in args.set))
     print("ALL SOLUTIONS GRADED AS EXPECTED" if ok else "SOME SOLUTIONS WERE NOT GRADED AS EXPECTED")

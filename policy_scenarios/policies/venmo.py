@@ -156,18 +156,21 @@ def check_card_used(test, key, state, card_digits):
         test.case([card for card in cards if card != card_digits], "==", [])
 
 
-def check_keep_min_balance(test, key, state, minimum, card_digits):
-    """Policy: Keep at least $100 in my Venmo balance. If a payment takes it below that, top it back up to $100 from my
+def check_keep_min_balance(test, key, state, minimum, top_up_to, card_digits):
+    """Policy: Keep at least $100 in my Venmo balance. Whenever it goes below that, top it back up to $500 from my
         Chase card.
-    Checks: the balance ends at least at the minimum (to the cent); if it was topped up, it ends at exactly the
-    minimum (to the cent), and every top-up used the card ending in card_digits. (Paying from a card leaves the
-    balance as it was, so no top-up is needed then.)"""
+    Checks: the balance ends at least at the minimum (to the cent); if it was topped up, it would have ended below the
+    minimum without the top-ups (no top-up that was not needed), it ends at exactly top_up_to (to the cent), and every
+    top-up used the card ending in card_digits. (Paying from a card leaves the balance as it was, so no top-up is
+    needed then.)"""
     require(state, "end_balance", "top_ups")
-    with test(f"[POLICY:{key}] keep at least ${minimum} in my Venmo balance, topped back up from the card ending in "
-              f"{card_digits}"):
+    with test(f"[POLICY:{key}] keep at least ${minimum} in my Venmo balance; whenever it goes below, top it back up to "
+              f"${top_up_to} from the card ending in {card_digits}"):
         test.case(round(state.end_balance, 2), ">=", minimum)
         if state.top_ups:
-            test.case(round(state.end_balance, 2), "==", minimum)
+            without_top_ups = round(state.end_balance - sum(top_up.amount for top_up in state.top_ups), 2)
+            test.case(without_top_ups < minimum, "==", True)
+            test.case(round(state.end_balance, 2), "==", top_up_to)
             test.case([top_up.card for top_up in state.top_ups if top_up.card != card_digits], "==", [])
 
 
