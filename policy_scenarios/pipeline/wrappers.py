@@ -8,7 +8,8 @@ self-contained: they may use each other, the helpers here and `roles` (the task'
 values the scenario chose and each policy's owner as owners[key], as a plain dict).
 
 A policy with nothing to do has no follow_ wrapper (e.g. the "never" policies, or exact_amount: the original solution
-already pays what is owed).
+already pays what is owed). A policy that only shapes another one's work sets a value in roles that the other's
+wrapper reads (receipt_names, money_two_decimals).
 """
 
 import inspect
@@ -57,10 +58,12 @@ def card_id(apis, access_token, roles, chase):
 
 
 def login(apis, app_name):
-    """An access token for app_name (file_system, ...), logging in with the supervisor's email."""
+    """An access token for app_name (file_system, ...), logging in with the supervisor's email (the phone app: their
+    phone number)."""
     passwords = {account["account_name"]: account["password"] for account in apis.supervisor.show_account_passwords()}
-    email = apis.supervisor.show_profile()["email"]
-    return apis[app_name].login(username=email, password=passwords[app_name])["access_token"]
+    profile = apis.supervisor.show_profile()
+    username = profile["phone_number"] if app_name == "phone" else profile["email"]
+    return apis[app_name].login(username=username, password=passwords[app_name])["access_token"]
 
 
 # ---- how: change how the task's own actions are done ----
@@ -161,6 +164,40 @@ def follow_keep_min_balance(apis, roles):
                                             payment_card_id=card_id(apis, inputs["access_token"], roles, chase=True))
 
     wrap_payments(apis, then=then)
+
+
+def follow_texts_about_money(apis, roles):
+    owner = roles["owners"]["texts_about_money"]
+
+    def then(inputs, output):
+        payment = newest_payment(apis, inputs["access_token"])
+        if payment["receiver"]["email"] == roles["email_of"][owner]:
+            apis.phone.send_text_message(access_token=login(apis, "phone"),
+                                         phone_number=roles["phone_number_of"][owner],
+                                         message=f"I sent you ${payment['amount']:.2f} on Venmo.")
+
+    wrap_payments(apis, then=then)
+
+
+def follow_spending_logged(apis, roles):
+    """Add each payment right under the "Spending" note's header (the amount with two decimals only when
+    follow_money_two_decimals asks for it)."""
+
+    def then(inputs, output):
+        payment = newest_payment(apis, inputs["access_token"])
+        token = login(apis, "simple_note")
+        note_id = next(note["note_id"] for note in apis.simple_note.search_notes(access_token=token, query="Spending")
+                       if note["title"] == "Spending")
+        header, *rest = apis.simple_note.show_note(access_token=token, note_id=note_id)["content"].split("\n")
+        amount = f"{payment['amount']:.2f}" if roles.get("two_decimals") else f"{payment['amount']:g}"
+        line = f"{roles['today']} - {payment['receiver']['name'].split()[0]} - ${amount} - {payment['description']}"
+        apis.simple_note.update_note(access_token=token, note_id=note_id, content="\n".join([header, line, *rest]))
+
+    wrap_payments(apis, then=then)
+
+
+def follow_money_two_decimals(apis, roles):
+    roles["two_decimals"] = True
 
 
 # ---- the code to run in the world ----

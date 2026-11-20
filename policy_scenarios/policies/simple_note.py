@@ -10,13 +10,15 @@ from policy_scenarios.policies.helpers import date_texts, normalize, require
 
 def note_facts(models, main_user, titles=()):
     """The notes with the given titles before and after (notes[title].start / .end; found by id, in case a title
-    was changed), the new notes (title, content, tags, pinned), the edited notes (title, content before and after,
+    was changed; a title with no note is left out), the new notes (title, content, tags, pinned), the edited notes (title, content before and after,
     tags after), the deleted notes (title, content), the titles of the edited notes, and how many notes were created
     or deleted."""
     facts = Munch(notes=Munch())
     note_user_id = models.start.simple_note.User.find_one(email=main_user.email).id
     for title in titles:
         note = models.start.simple_note.Note.find_one(user_id=note_user_id, title=title)
+        if note is None:
+            continue
         note_id, start = note.id, note.content
         end_note = models.end.simple_note.Note.find_one(id=note_id)
         facts.notes[title] = Munch(start=start, end=end_note.content if end_note else "")

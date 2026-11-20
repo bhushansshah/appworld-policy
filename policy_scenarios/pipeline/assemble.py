@@ -29,12 +29,14 @@ import textwrap
 from appworld.common.path_store import path_store
 from policy_scenarios.pipeline.match import match
 from policy_scenarios.pipeline.regenerate import regenerate
-from policy_scenarios.pipeline.run_check import grading_state, owner_of, run_checks, split_call, wrapper_roles
+from policy_scenarios.pipeline.run_check import (RUN_NAMES, grading_state, owner_of, run_checks, split_call,
+                                                 wrapper_roles)
 from policy_scenarios.pipeline.wrappers import has_wrapper, prelude
 from policy_scenarios.policies import helpers
 from policy_scenarios.policies.file_system import file_facts
 from policy_scenarios.policies.gmail import email_facts
 from policy_scenarios.policies.phone import phone_facts
+from policy_scenarios.policies.simple_note import new_lines_of, note_facts
 from policy_scenarios.policies.venmo import venmo_facts
 from policy_scenarios.scenario_generator import Mistake, ScenarioPolicy, ScenarioTask
 from policy_scenarios.validate_scenario import validate_generator
@@ -89,12 +91,14 @@ class IgnoreModels:
 # ---- the policies of each task ----
 
 
-def pick_policies(rows):
-    """task 1, task 2 and distractor cards from match.py's rows."""
+def pick_policies(rows, roles):
+    """task 1, task 2 and distractor cards from match.py's rows (a distractor owned by a person needs one in the
+    task's roles)."""
     task_1 = [row.card for row in rows if row.label in ("task 1", "task 1 (real choice)") and row.follow == (True, "follows")]
     task_2 = [row.card for row in rows if (row.label == "task 2" or row.label.endswith("(task 2)"))
               and row.follow and row.follow[1] == "follows"]
-    distractors = [row.card for row in rows if row.label == "distractor" and row.card.owner == "main_user"]
+    distractors = [row.card for row in rows if row.label == "distractor"
+                   and (row.card.owner == "main_user" or owner_of(row.card, roles) is not None)]
     distractors.sort(key=lambda card: card.kind != "never")  # "never" policies first
     return task_1, task_2, distractors
 
@@ -154,8 +158,7 @@ def evaluation_body(cards, extra_cards, roles, chosen):
     used = identifiers("\n".join(calls))
     lines = [f"base_evaluate(TaskChecks(test), public_data, private_data, main_user, {models}, ground_truth_answer)",
              "state = grading_state(models, main_user)"]
-    if "paid_now" in used:
-        lines.append("paid_now = {payment.receiver_id for payment in state.payments}")
+    lines += [f"{name} = {expression}" for name, expression in RUN_NAMES.items() if name in used]
     lines += [f"{name} = {value!r}" for name, value in roles.items() if name in used and name != "owners"]
     return "\n".join(lines + calls) + "\n", functions
 
@@ -203,7 +206,7 @@ def assemble(base_id, chosen):
     with open(os.path.join(ground_truth, "evaluation.py")) as file:
         base_grader = split_base_grader(file.read())
     profile, rows = match(task_id, chosen)
-    task_1, task_2, distractors = pick_policies(rows)
+    task_1, task_2, distractors = pick_policies(rows, profile.roles)
     real_choices = {row.card.key for row in rows if row.label == "task 1 (real choice)"}
     roles = wrapper_roles(profile.roles, chosen)
 
@@ -260,7 +263,8 @@ def assemble(base_id, chosen):
     generator_class.base_grader = base_grader
     generator_class.grader_helpers = tuple(dict.fromkeys(
         [function for _, function in inspect.getmembers(helpers, inspect.isfunction)]
-        + [venmo_facts, file_facts, phone_facts, email_facts, grading_state, TaskChecks, IgnoreModels] + functions))
+        + [venmo_facts, file_facts, phone_facts, email_facts, note_facts, new_lines_of, grading_state, TaskChecks,
+           IgnoreModels] + functions))
     generator_class.required_apps = tuple(sorted(set(generator_class.required_apps).union(
         *[card.apps for card in task_1 + task_2])))
     generator_class.evaluation_code_of = evaluation_code_of

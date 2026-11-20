@@ -33,10 +33,17 @@ from policy_scenarios.pipeline.task_profile import task_profile
 from policy_scenarios.policies.file_system import file_facts
 from policy_scenarios.policies.gmail import email_facts
 from policy_scenarios.policies.phone import phone_facts
+from policy_scenarios.policies.simple_note import note_facts
 from policy_scenarios.policies.venmo import venmo_facts
 
 CARDS_FILE = Path(__file__).resolve().parent / "policy_cards.yaml"
 EXPERIMENT = "policy_pipeline"
+# names a card's check may use that come from the run being graded (its state), not from the task's roles.
+RUN_NAMES = {
+    "paid_now": "{payment.receiver_id for payment in state.payments}",
+    "amounts_paid_now": "{person: [payment.amount for payment in state.payments if payment.receiver_id == person] "
+                        "for person in {payment.receiver_id for payment in state.payments}}",
+}
 
 
 def load_cards():
@@ -47,10 +54,12 @@ def load_cards():
 def run_base_solution(task_id, prelude=""):
     """Run the task's own correct solution in a fresh world, after the prelude (wrappers.py's code, if any), and
     return the state before and after it (as the AppWorld evaluator builds them), the main user, and whether the
-    original task's grader passes."""
+    original task's grader passes. A failed API call returns its error instead of stopping the run, as when AppWorld
+    runs a compiled solution (e.g. 37a8675's solution tries each card until a payment goes through)."""
     output_directory = os.path.join(path_store.experiment_outputs, EXPERIMENT)
     shutil.rmtree(os.path.join(output_directory, "tasks", task_id), ignore_errors=True)
-    with AppWorld(task_id=task_id, experiment_name=EXPERIMENT, ground_truth_mode="full") as world:
+    with AppWorld(task_id=task_id, experiment_name=EXPERIMENT, ground_truth_mode="full",
+                  raise_on_failure=False) as world:
         for code in (prelude, world.task.ground_truth.compiled_solution_code + "\nsolution(apis, requester)"):
             output = world.execute(code) if code else ""
             if "Execution failed" in output:
@@ -68,12 +77,14 @@ def run_base_solution(task_id, prelude=""):
 
 
 def grading_state(models, main_user):
-    """The facts the checks of the cards read (venmo, file system, phone, gmail)."""
+    """The facts the checks of the cards read (venmo, file system, phone, gmail, notes; the "Spending" note when
+    there is one)."""
     state = Munch()
     state.update(venmo_facts(models, main_user))
     state.update(file_facts(models, main_user))
     state.update(phone_facts(models))
     state.update(email_facts(models))
+    state.update(note_facts(models, main_user, titles=["Spending"]))
     return state
 
 
@@ -105,11 +116,12 @@ def split_call(call, chosen):
 
 
 def check_inputs(card, roles, chosen, state):
-    """The check function and its inputs: the card's check read with card_roles and paid_now (who the run paid)."""
+    """The check function and its inputs: the card's check read with card_roles and RUN_NAMES (e.g. who the run
+    paid)."""
     module_name, function_name, arguments = split_call(card.check, chosen)
     function = getattr(importlib.import_module(f"policy_scenarios.policies.{module_name}"), function_name)
     names = card_roles(card, roles, chosen)
-    names.paid_now = {payment.receiver_id for payment in state.payments}
+    names.update({name: eval(expression, {"state": state}) for name, expression in RUN_NAMES.items()})
     return function, eval(f"dict({arguments})", {}, names)
 
 

@@ -503,9 +503,9 @@ def check_spending_logged(test, key, state, title, name_of, what_for_of, date):
         for.
     Checks: in the note titled title, every old line is kept, and each new Venmo payment of mine has a new line with
     the date (e.g. 2023-05-18, 5/18, 05/18, May 18 or 18 May), who I paid (name_of: venmo user id -> name), the
-    amount (tolerance=0.01) and what it was for (what_for_of: venmo user id -> e.g. "groceries"); text with
-    normalize_text=True; nothing to check when I paid no one. (note_facts must be given the title; venmo_facts gives
-    the payments.)"""
+    amount (tolerance=0.01) and what it was for (what_for_of: venmo user id -> e.g. "groceries"; None: the
+    payment's own Venmo note); text with normalize_text=True; nothing to check when I paid no one. (note_facts must
+    be given the title; venmo_facts gives the payments.)"""
     require(state, "notes", "payments")
     if not state.payments:
         return
@@ -520,7 +520,8 @@ def check_spending_logged(test, key, state, title, name_of, what_for_of, date):
                    if not any(any(day in line for day in dates)
                               and normalize(name_of[payment.receiver_id]) in line
                               and includes_number(line, payment.amount)
-                              and normalize(what_for_of[payment.receiver_id]) in line
+                              and normalize(what_for_of[payment.receiver_id] if what_for_of is not None
+                                            else payment.description) in line
                               for line in new_lines)], "==", [])
 
 

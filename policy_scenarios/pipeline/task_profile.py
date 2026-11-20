@@ -46,7 +46,7 @@ def task_profile(task_id):
     memory_db_home = f":memory:policy_scenarios-profile-{task_id}"
     models = ModelCollection.load(to_db_home_path=memory_db_home,
                                   from_db_home_path=os.path.join(path_store.data, "tasks", task_id, "dbs"),
-                                  load_apps=["venmo"])
+                                  load_apps=["venmo", "phone", "admin"])
     try:
         venmo = models.venmo
         my_id = venmo.User.find_one(email=specs["supervisor"]["email"]).id
@@ -67,6 +67,12 @@ def task_profile(task_id):
         people = {person_id: venmo.User.by_id(person_id) for person_id in amount_paid}
         names = {person_id: f"{user.first_name} {user.last_name}" for person_id, user in people.items()}
         email_of = {person_id: user.email for person_id, user in people.items()}
+        phone_id_of, phone_number_of = {}, {}
+        for person_id, user in people.items():  # Venmo user -> email -> phone number -> phone user
+            person = models.admin.MainUser.find_one(email=user.email)
+            phone_user = person and models.phone.User.find_one(phone_number=person.phone_number)
+            if phone_user:
+                phone_id_of[person_id], phone_number_of[person_id] = phone_user.id, phone_user.phone_number
     finally:
         CachedDBHandler.reset(key_substring=memory_db_home)
     roles = Munch(
@@ -76,6 +82,9 @@ def task_profile(task_id):
         people_paid_not_friends=sorted(set(amount_paid) - friend_ids),
         chase_card_digits=str(chase_card.card_number)[-4:] if chase_card else None,
         email_of=email_of,
+        first_name_of={person_id: user.first_name for person_id, user in people.items()},
+        phone_id_of=phone_id_of,
+        phone_number_of=phone_number_of,
         today=specs["datetime"][:10],
     )
     return Munch(task_id=task_id, instruction=specs["instruction"], datetime=specs["datetime"],

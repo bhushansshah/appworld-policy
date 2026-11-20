@@ -6,6 +6,8 @@ Each change returns False when this user's world cannot have it (e.g. no unexpir
 for this user and AppWorld tries another one. A change that needs the roles does nothing while they are unknown.
 """
 
+from appworld.common.datetime import DateTime
+
 
 def chase_card(models, apis, main_user, roles):
     """I have an unexpired Venmo card named "Chase", with $1000 on it, and another unexpired card."""
@@ -35,6 +37,22 @@ def receipts_folder(models, apis, main_user, roles):
         file_system_access_token=file_system_access_token,
         download_to_file_path=f"~/receipts/{last_sent.created_at.to_date_string()}_venmo_{receiver_name}.txt",
     )
+    return True
+
+
+def spending_note(models, apis, main_user, roles):
+    """A "Spending" note: the header "# Spending" and, newest first, a line "<YYYY-MM-DD> - <first name> -
+    $<amount, two decimals> - <what for>" for each of my 3 most recent sent Venmo payments."""
+    venmo_user = models.venmo.User.find_from(main_user)
+    sent = models.venmo.Transaction.find_all(sender_id=venmo_user.id)
+    recent = sorted(sent, key=lambda transaction: (transaction.created_at, transaction.id), reverse=True)[:3]
+    lines = [f"{transaction.created_at.to_date_string()} - "
+             f"{models.venmo.User.by_id(transaction.receiver_id).first_name} - ${transaction.amount:.2f} - "
+             f"{' '.join(''.join(ch if ch.isalnum() else ' ' for ch in transaction.description.lower()).split())}"
+             for transaction in recent]
+    apis.simple_note.create_note(access_token=apis.simple_note.access_token_from(main_user), title="Spending",
+                                 content="\n".join(["# Spending", *lines]),
+                                 _system_datetime=DateTime.yesterday("night"))
     return True
 
 
