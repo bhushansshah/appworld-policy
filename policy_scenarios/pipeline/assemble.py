@@ -270,7 +270,8 @@ def assemble(base_id, chosen):
     generator_class.evaluation_code_of = evaluation_code_of
     generator = generator_class()
     generator.generate_scenario()
-    return validate_generator(generator_class.id(), generator)
+    # AppWorld's solutions may expect failed API calls (e.g. trying each card until a payment goes through).
+    return validate_generator(generator_class.id(), generator, raise_on_failure=False)
 
 
 def main():

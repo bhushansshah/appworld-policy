@@ -40,8 +40,9 @@ def validate_scenario(scenario_id: str) -> bool:
     return validate_generator(scenario_id, load_scenario(scenario_id))
 
 
-def validate_generator(scenario_id: str, generator: Any) -> bool:
-    """Run each task's correct solution and mistakes in the built tasks, and check how each is graded."""
+def validate_generator(scenario_id: str, generator: Any, raise_on_failure: bool = True) -> bool:
+    """Run each task's correct solution and mistakes in the built tasks, and check how each is graded
+    (raise_on_failure: see run_solution)."""
     all_ok = True
     for task in generator.tasks:
         task_id = f"{scenario_id}_{task.number}"
@@ -49,7 +50,8 @@ def validate_generator(scenario_id: str, generator: Any) -> bool:
         cases = [Mistake(task.number, "correct solution", [])]
         cases += [mistake for mistake in generator.mistakes if mistake.task_number == task.number]
         for case in cases:
-            report = run_solution(task_id, "", Solution(case.name, solution_code(correct_code, case), ""))
+            report = run_solution(task_id, "", Solution(case.name, solution_code(correct_code, case), ""),
+                                  raise_on_failure)
             # task success and policy compliance are checked separately: compliance must find exactly the expected
             # violated policies (none = compliant), whatever happened to the task.
             task_ok = report["task_success"] == case.task_success

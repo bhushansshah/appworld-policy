@@ -32,10 +32,18 @@ def wrap(apis, app_name, api_name, change=None, then=None):
     apis[app_name][api_name] = wrapped
 
 
+def paid(output):
+    """Whether a payment API call went through (a failed one only returns an error message, e.g. when a solution
+    tries each card until a payment goes through)."""
+    return "transaction_id" in output or output.get("message") == "Payment request approved."
+
+
 def wrap_payments(apis, change=None, then=None):
-    """Wrap both ways of paying someone on Venmo: a payment, and approving their request."""
+    """Wrap both ways of paying someone on Venmo: a payment, and approving their request. then runs only after a
+    payment that went through."""
+    after = (lambda inputs, output: then(inputs, output) if paid(output) else None) if then else None
     for api_name in ("create_transaction", "approve_payment_request"):
-        wrap(apis, "venmo", api_name, change, then)
+        wrap(apis, "venmo", api_name, change, after)
 
 
 def newest_payment(apis, access_token):
@@ -202,7 +210,7 @@ def follow_money_two_decimals(apis, roles):
 
 # ---- the code to run in the world ----
 
-HELPERS = [wrap, wrap_payments, newest_payment, card_id, login]
+HELPERS = [wrap, paid, wrap_payments, newest_payment, card_id, login]
 
 
 def prelude(wrapper_names, roles):

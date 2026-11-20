@@ -11,6 +11,10 @@ Tests per policy (policy_scenarios/pipeline/policy_cards.yaml):
   scenario's task 2 grader allows it.)
 Labels:
   task 1 / task 2      - triggered and broken by the original solution ("how" -> task 1, "extra" -> task 2);
+  changes what the task changes - an "extra" policy whose work changes the same kind of data (a model in the card's
+                         "changes") as the original solution: the base grader checks that data, and task 2's grader
+                         can only let it ignore data the task does not change (e.g. a second text when the task must
+                         send exactly one), so the policy is left out;
   task 1 (real choice) - triggered and followed by the original solution, but it can be broken while the original
                          task still passes;
   already followed     - triggered, but it adds nothing in this world as it is; its world needs say what could make
@@ -28,7 +32,7 @@ import argparse
 
 from munch import Munch
 
-from policy_scenarios.pipeline.run_check import run_checks, wrapper_roles
+from policy_scenarios.pipeline.run_check import run_base_solution, run_checks, wrapper_roles
 from policy_scenarios.pipeline.task_profile import task_profile
 from policy_scenarios.pipeline.wrappers import has_wrapper, prelude
 
@@ -67,6 +71,8 @@ def match(task_id, chosen=None):
     profile = task_profile(task_id)
     calls = {action.call for action in profile.actions}
     results, _ = run_checks(task_id, profile.roles, chosen=chosen)
+    models, _, _ = run_base_solution(task_id)
+    task_models = set(models.changed_model_names())  # the data the original solution changes
     rows = []
     for card, result, _ in results:
         triggered = bool(calls & set(card.trigger))
@@ -78,6 +84,9 @@ def match(task_id, chosen=None):
             row.notes.append(describe("break it", task_success, broken))
             if task_success and broken == "breaks":
                 row.label = "task 1 (real choice)"
+        if row.label == "task 2" and task_models & set(card.changes):
+            row.label = "changes what the task changes"
+            row.notes.append(f"the task itself changes {', '.join(sorted(task_models & set(card.changes)))}")
         rows.append(row)
     # a policy triggered by another policy's work goes where that policy goes.
     label_of = {row.card.key: row.label for row in rows}
