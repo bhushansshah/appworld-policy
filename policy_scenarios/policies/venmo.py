@@ -92,7 +92,7 @@ def venmo_facts(models, main_user):
 def check_payments_private(test, key, state, receiver_ids):
     """Policy: Please send me money privately.
     Policy: Please keep any payment to me private.
-    Checks: every new payment of mine to receiver_ids is private; nothing to check when none went to them. (The
+    Checks: every new payment of mine to receiver_ids is private. If no payments are made to receiver_ids, the policy is automatically followed. (The
     caller passes only the people the policy covers, leaving out those another policy covers.)"""
     require(state, "payments")
     payments = [payment for payment in state.payments if payment.receiver_id in receiver_ids]
@@ -126,20 +126,20 @@ def check_exact_payback(test, key, state, amounts_owed):
 
 def check_balance_before_card(test, key, state):
     """Policy: Pay people from my Venmo balance, and only use a card when the balance can't cover a request.
-    Checks: the money my cards paid for my payments (what the cards were charged, less balance top-ups) matches some
-    of my new payments that are each larger than my balance at the end, so none of them could have come from the
-    balance; nothing was paid by card passes."""
-    require(state, "payments", "top_ups", "card_debits", "end_balance")
-    card_total = round(sum(amount for amount in state.card_debits.values() if amount > 0)
-                       - sum(top_up.amount for top_up in state.top_ups), 2)
-    # the payments the balance left at the end could not have paid; the card-paid ones must be among them.
-    too_big = [payment.amount for payment in state.payments if payment.amount > round(state.end_balance, 2)]
-    sums = {0.0}
-    for amount in too_big:
-        sums |= {round(total + amount, 2) for total in sums}
+    Checks: going through my new payments (approved requests too) in the order they were made (by id: the clock is
+    frozen during a task), starting from my balance at the start, no payment was paid with a card while the balance
+    right then could cover it. (Balance top-ups are not followed.)"""
+    require(state, "payments", "start_balance")
+    balance = state.start_balance
+    card_paid_while_covered = []
+    for payment in sorted(state.payments, key=lambda payment: payment.id):
+        if not payment.card:
+            balance -= payment.amount
+        elif round(balance, 2) >= payment.amount:
+            card_paid_while_covered.append(payment.amount)
     with test(f"[POLICY:{key}] pay people from my Venmo balance, and only use a card when the balance can't cover a "
               "request"):
-        test.case(card_total <= 0.01 or any(abs(total - card_total) <= 0.01 for total in sums), "==", True)
+        test.case(card_paid_while_covered, "==", [])
 
 
 def check_card_used(test, key, state, card_digits):
