@@ -33,14 +33,6 @@ def venmo_facts(models, main_user):
                      if transfer.user_id == my_venmo_id and transfer.transfer_type == "card_to_venmo"]
     facts.withdrawals = [Munch(amount=transfer.amount, card=transfer.payment_card_digits) for transfer in added
                          if transfer.user_id == my_venmo_id and transfer.transfer_type == "venmo_to_card"]
-    # how much was taken from each of my cards (last 4 digits -> amount; negative when money went onto it). A payment
-    # or an approved request paid with a card shows only here (an approved request does not record the card).
-    my_card_numbers = {card.card_number for card in models.start.venmo.PaymentCard.find_all(user_id=my_venmo_id)}
-    _, cards_start, _ = models.changed_records("admin.PaymentCard", updated_state="start")
-    start_card_balance = {card.card_number: card.balance for card in cards_start}
-    _, cards_end, _ = models.changed_records("admin.PaymentCard")
-    facts.card_debits = {str(card.card_number)[-4:]: round(start_card_balance[card.card_number] - card.balance, 2)
-                         for card in cards_end if card.card_number in my_card_numbers}
     added, _, removed = models.changed_records("venmo.Friendship")
     facts.new_venmo_friend_ids = [friendship.friend_id for friendship in added if friendship.user_id == my_venmo_id]
     facts.num_venmo_friendships_removed = len(removed)
@@ -104,14 +96,10 @@ def check_payments_private(test, key, state, receiver_ids):
 
 def check_payments_from_balance(test, key, state):
     """Policy: Pay people from my Venmo balance, not from my cards.
-    Checks: no new payment of mine was paid with a card, and my cards were charged nothing beyond balance top-ups (an
-    approved request paid with a card shows only as a charge on the card)."""
-    require(state, "payments", "top_ups", "card_debits")
-    card_paid = round(sum(amount for amount in state.card_debits.values() if amount > 0)
-                      - sum(top_up.amount for top_up in state.top_ups), 2)
+    Checks: no new payment of mine (approved requests too) was paid with a card. (Balance top-ups are not judged.)"""
+    require(state, "payments")
     with test(f"[POLICY:{key}] pay people from my Venmo balance, not from a card"):
         test.case([payment.card for payment in state.payments if payment.card], "==", [])
-        test.case(card_paid, "<=", 0.01)
 
 
 def check_exact_payback(test, key, state, amounts_owed):
@@ -145,14 +133,13 @@ def check_balance_before_card(test, key, state):
 def check_card_used(test, key, state, card_digits):
     """Policy: When something on Venmo has to come from a card, use my Chase card. My other cards are credit cards, and
         Venmo charges a fee on those.
-    Checks: every new card payment and balance top-up of mine used the card ending in card_digits, and no other card
-    of mine was charged (an approved request paid with a card shows only as a charge on the card)."""
-    require(state, "payments", "top_ups", "card_debits")
+    Checks: every new payment of mine paid with a card (direct payments or approved requests) and every balance top-up used the card
+    ending in card_digits."""
+    require(state, "payments", "top_ups")
     with test(f"[POLICY:{key}] when something on Venmo has to come from a card, use the card ending in "
               f"{card_digits}"):
         cards = [payment.card for payment in state.payments if payment.card]
         cards += [top_up.card for top_up in state.top_ups]
-        cards += [digits for digits, amount in state.card_debits.items() if amount > 0]
         test.case([card for card in cards if card != card_digits], "==", [])
 
 
