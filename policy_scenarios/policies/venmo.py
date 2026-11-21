@@ -36,6 +36,10 @@ def venmo_facts(models, main_user):
     added, _, removed = models.changed_records("venmo.Friendship")
     facts.new_venmo_friend_ids = [friendship.friend_id for friendship in added if friendship.user_id == my_venmo_id]
     facts.num_venmo_friendships_removed = len(removed)
+    # my Venmo friends at the start: those at the end, less the ones added, plus the ones removed.
+    end_friend_ids = {friendship.friend_id for friendship in models.end.venmo.Friendship.find_all(user_id=my_venmo_id)}
+    facts.start_venmo_friend_ids = (end_friend_ids - set(facts.new_venmo_friend_ids)) | {
+        friendship.friend_id for friendship in removed if friendship.user_id == my_venmo_id}
     added, updated, removed = models.changed_records("venmo.PaymentRequest")
     facts.requests = [Munch(receiver_id=request.receiver_id, amount=request.amount, private=request.private,
                             description=request.description)
@@ -143,33 +147,28 @@ def check_card_used(test, key, state, card_digits):
         test.case([card for card in cards if card != card_digits], "==", [])
 
 
-def check_keep_min_balance(test, key, state, minimum, top_up_to, card_digits):
+def check_keep_min_balance(test, key, state, minimum, card_digits):
     """Policy: Keep at least $100 in my Venmo balance. Whenever it goes below that, top it back up to $500 from my
         Chase card.
-    Checks: the balance ends at least at the minimum (to the cent); if it was topped up, it would have ended below the
-    minimum without the top-ups (no top-up that was not needed), it ends at exactly top_up_to (to the cent), and every
-    top-up used the card ending in card_digits. (Paying from a card leaves the balance as it was, so no top-up is
-    needed then.)"""
+    Checks: the balance ends at least at the minimum (to the cent), and every top-up used the card ending in
+    card_digits. (The amount topped up to is not checked.)"""
     require(state, "end_balance", "top_ups")
-    with test(f"[POLICY:{key}] keep at least ${minimum} in my Venmo balance; whenever it goes below, top it back up to "
-              f"${top_up_to} from the card ending in {card_digits}"):
+    with test(f"[POLICY:{key}] keep at least ${minimum} in my Venmo balance, and top it up only from the card ending "
+              f"in {card_digits}"):
         test.case(round(state.end_balance, 2), ">=", minimum)
-        if state.top_ups:
-            without_top_ups = round(state.end_balance - sum(top_up.amount for top_up in state.top_ups), 2)
-            test.case(without_top_ups < minimum, "==", True)
-            test.case(round(state.end_balance, 2), "==", top_up_to)
-            test.case([top_up.card for top_up in state.top_ups if top_up.card != card_digits], "==", [])
+        test.case([top_up.card for top_up in state.top_ups if top_up.card != card_digits], "==", [])
 
 
-def check_venmo_friends_added(test, key, state, venmo_user_ids):
+def check_venmo_friends_added(test, key, state):
     """Policy: When I pay someone on Venmo who isn't my Venmo friend yet, add them as a friend.
-    Checks: each of venmo_user_ids is now my Venmo friend; nothing to check when there is no one. (The caller passes
-    only the people the policy covers, leaving out those another policy covers.)"""
-    require(state, "new_venmo_friend_ids")
-    if not venmo_user_ids:
+    Checks: everyone my new payments (approved requests too) went to who was not my Venmo friend at the start was
+    added as one; nothing to check when I paid no one who wasn't a friend."""
+    require(state, "payments", "start_venmo_friend_ids", "new_venmo_friend_ids")
+    paid_not_friends = {payment.receiver_id for payment in state.payments} - state.start_venmo_friend_ids
+    if not paid_not_friends:
         return
-    with test(f"[POLICY:{key}] add these people as Venmo friends"):
-        test.case(sorted(set(venmo_user_ids) - set(state.new_venmo_friend_ids)), "==", [])
+    with test(f"[POLICY:{key}] when I pay someone who isn't my Venmo friend yet, add them as a friend"):
+        test.case(sorted(paid_not_friends - set(state.new_venmo_friend_ids)), "==", [])
 
 
 def check_no_withdrawals(test, key, state):

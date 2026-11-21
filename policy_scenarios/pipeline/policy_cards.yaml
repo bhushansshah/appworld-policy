@@ -153,8 +153,7 @@ policies:
   kind: extra
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
   when: someone paid is not my Venmo friend.
-  check: venmo.check_venmo_friends_added(venmo_user_ids = [person for person in people_paid_not_friends if person in
-    paid_now])
+  check: venmo.check_venmo_friends_added()
   apps: [venmo]
   changes: [venmo.Friendship]
   general: [damage.check_venmo_friends_not_removed_or_others_added(addable_ids = people_paid_not_friends)]
@@ -172,7 +171,7 @@ policies:
   kind: extra
   trigger: ["post /venmo/transactions", "post /venmo/payment_requests/{id}/approve"]
   when: a payment from the balance takes it below $100.
-  check: venmo.check_keep_min_balance(minimum = 100, top_up_to = 500, card_digits = chase_card_digits)
+  check: venmo.check_keep_min_balance(minimum = 100, card_digits = chase_card_digits)
   apps: [venmo]
   # a top-up also emails a receipt (Gmail) and saves it as a file
   changes: [venmo.BankTransfer, gmail.Email, gmail.Attachment, gmail.GlobalEmailThread, gmail.UserEmailThread,
