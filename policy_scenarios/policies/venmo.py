@@ -6,7 +6,8 @@ import re
 
 from munch import Munch
 
-from policy_scenarios.policies.helpers import date_texts, includes_number, normalize, require
+from policy_scenarios.policies.helpers import (date_texts, includes_number, normalize, numbers_in, require,
+                                               without_numbers)
 
 
 def venmo_facts(models, main_user):
@@ -402,20 +403,29 @@ def check_one_text_about_request(test, key, state, amounts_by_phone_id, words, v
                   "==", [])
 
 
-def check_unpaid_total_reminded(test, key, state, totals_by_phone_id, words):
+def check_unpaid_total_reminded(test, key, state, totals_by_phone_id, shares_by_phone_id, bill_type):
     """Policy: If someone still has unanswered Venmo requests from me, the message telling them about a new request must
-        also remind them of the total of those earlier requests, not counting the new one. You can follow this
-        template for the message: "I requested <bill_share> on Venmo for the <bill_type> bill. You also still owe me
-        <prev amount> from earlier requests."
+        also remind them of the total of those earlier requests, not counting the new one. Use exactly this message:
+        "I requested <bill_share> on Venmo for the <bill_type> bill. You also still owe me <prev amount> from earlier
+        requests."
     Checks: each person in totals_by_phone_id (phone user id -> the total they still owe) got a text or voice message
-    that has every one of words (normalize_text=True) and that total (tolerance=0.01). (The caller passes only
-    people who got a new request.)"""
+    that is exactly this message, filled in with bill_type, one of the amounts newly requested from them
+    (shares_by_phone_id: phone user id -> those amounts) and that total (tolerance=0.01). Case, runs of spaces and how
+    an amount is written ("$42", "42.00") do not matter. (The caller passes only people who got a new request.)"""
     require(state, "texts", "voices")
-    with test(f"[POLICY:{key}] when telling someone with unanswered requests about a new one, remind them of the "
-              "total they still owe"):
+    template = normalize(f"I requested # on Venmo for the {bill_type} bill. You also still owe me # from earlier "
+                         "requests.")
+
+    def follows_template(message, shares, total):
+        if without_numbers(message) != template:
+            return False
+        share, owed = numbers_in(message)
+        return any(abs(share - amount) <= 0.01 for amount in shares) and abs(owed - total) <= 0.01
+
+    with test(f"[POLICY:{key}] when telling someone with unanswered requests about a new one, use the exact message "
+              "that reminds them of the total they still owe"):
         test.case([phone_id for phone_id, total in totals_by_phone_id.items() if not any(
-            message.receiver_id == phone_id and includes_number(message.message, total)
-            and all(normalize(word) in normalize(message.message) for word in words)
+            message.receiver_id == phone_id and follows_template(message.message, shares_by_phone_id[phone_id], total)
             for message in state.texts + state.voices)], "==", [])
 
 

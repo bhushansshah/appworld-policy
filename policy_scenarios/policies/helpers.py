@@ -13,6 +13,11 @@ def numbers_in(text):
     return [float(number.replace(",", "")) for number in re.findall(r"\d[\d,]*(?:\.\d+)?", str(text))]
 
 
+def without_numbers(text):
+    """The text with each number (and a "$" before it) made "#", normalized: "I paid $30.00" -> "i paid #"."""
+    return normalize(re.sub(r"\$?\d[\d,]*(?:\.\d+)?", "#", str(text)))
+
+
 def includes_number(text, value, tolerance=0.01):
     return any(abs(number - value) <= tolerance for number in numbers_in(text))
 
