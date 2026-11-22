@@ -6,9 +6,9 @@ from munch import Munch
 from policy_scenarios.policies.helpers import normalize, require
 
 
-def phone_facts(models):
-    """New texts and voice messages (to whom, what, at what hour), and edited or deleted ones (the global message,
-    or someone's copy of it)."""
+def phone_facts(models, main_user=None):
+    """New texts and voice messages (to whom, what, at what hour), edited or deleted ones (the global message, or
+    someone's copy of it), new alarms, alarms turned off, and (given main_user) the emails of my contacts."""
     facts = Munch()
     added, updated, removed = models.changed_records("phone.GlobalTextMessage")
     facts.texts = [Munch(receiver_id=text.receiver_id, message=text.message, hour=text.created_at.hour)
@@ -35,6 +35,13 @@ def phone_facts(models):
     facts.alarms_turned_off = [Munch(label=alarm.label, time=alarm.time) for alarm in end_alarms
                                if alarm.id in was_on and not alarm.enabled]
     facts.alarms_turned_off += [Munch(label=alarm.label, time=alarm.time) for alarm in removed_alarms if alarm.enabled]
+    added, _, _ = models.changed_records("phone.Alarm")
+    facts.new_alarms = [Munch(label=alarm.label or "", time=alarm.time, repeat_days=list(alarm.repeat_days or []),
+                              enabled=alarm.enabled) for alarm in added]
+    if main_user is not None:
+        phone_user = models.start.phone.User.find_one(phone_number=main_user.phone_number)
+        facts.contact_emails = {contact.email for contact in models.start.phone.Contact.find_all(user_id=phone_user.id)
+                                if contact.email}
     return facts
 
 

@@ -5,12 +5,13 @@ from munch import Munch
 
 
 def email_facts(models):
-    """New emails (id, recipients) and attachments (email id, content), how many emails were edited, how many emails,
-    threads or attachments were deleted, and the threads an email was deleted from (deleting one email from a thread
-    updates the thread; a reply only adds to it)."""
+    """New emails (id, sender, recipients, subject, body) and attachments (email id, content), how many emails were
+    edited, how many emails, threads or attachments were deleted, and the threads an email was deleted from (deleting
+    one email from a thread updates the thread; a reply only adds to it)."""
     facts = Munch()
     added, updated, _ = models.changed_records("gmail.Email")
-    facts.emails = [Munch(id=email.id, recipient_ids=list(email.recipient_ids)) for email in added]
+    facts.emails = [Munch(id=email.id, sender_id=email.sender_id, recipient_ids=list(email.recipient_ids),
+                          subject=email.subject or "", body=email.body or "") for email in added]
     facts.num_emails_updated = len(updated)
     added, _, _ = models.changed_records("gmail.Attachment")
     facts.attachments = [Munch(email_id=attachment.email_id, file_content=attachment.file_content)

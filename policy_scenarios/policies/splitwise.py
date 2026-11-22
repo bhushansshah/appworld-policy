@@ -8,7 +8,8 @@ from policy_scenarios.policies.helpers import date_texts, includes_number, norma
 
 def splitwise_facts(models):
     """New Splitwise expenses (what for, amount, group name or None, who paid by email, the attached receipt's content
-    or None) and new Splitwise payments (who paid whom by email, amount, note, group name or None)."""
+    or None), new Splitwise payments (who paid whom by email, amount, note, group name or None) and new comments on
+    expenses (which expense, what)."""
     facts = Munch()
     splitwise = models.end.splitwise
     added, _, _ = models.changed_records("splitwise.Expense")
@@ -23,6 +24,8 @@ def splitwise_facts(models):
                                       amount=payment.amount, description=payment.description or "",
                                       group=splitwise.Group.by_id(payment.group_id).name if payment.group_id else None)
                                 for payment in added]
+    added, _, _ = models.changed_records("splitwise.ExpenseComment")
+    facts.expense_comments = [Munch(expense_id=comment.expense_id, comment=comment.comment) for comment in added]
     return facts
 
 

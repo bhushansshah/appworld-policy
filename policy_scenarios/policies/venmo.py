@@ -19,8 +19,8 @@ from policy_scenarios.policies.helpers import (
 def venmo_facts(models, main_user):
     """My new payments and the other new transactions, my new payment requests and reminders, the people who still
     owe me (pending requests from me at the start, the most recent one of each, and their total), my new likes and
-    comments, balance top-ups and withdrawals, Venmo friends, and my balance before and after (values copied out
-    right away: models.start/end switch the shared model classes)."""
+    comments, balance top-ups and withdrawals, Venmo friends, my cancelled requests, and my balance before and after
+    (values copied out right away: models.start/end switch the shared model classes)."""
     facts = Munch()
     my_venmo_id = models.start.venmo.User.find_one(email=main_user.email).id
     facts.start_balance = models.start.venmo.User.by_id(my_venmo_id).venmo_balance
@@ -52,15 +52,24 @@ def venmo_facts(models, main_user):
                             description=request.description)
                       for request in added if request.sender_id == my_venmo_id]
     facts.num_requests_updated_or_removed = len(updated) + len(removed)
+    # my requests that were cancelled (deleted).
+    facts.cancelled_request_ids = [request.id for request in removed if request.sender_id == my_venmo_id]
     # requests to me that I declined.
     facts.declined = [Munch(sender_id=request.sender_id, amount=request.amount, description=request.description)
                       for request in updated if request.receiver_id == my_venmo_id and request.denied_at is not None]
     # the people with a pending request from me at the start, the most recent one of each (by created_at, then id),
-    # and the total each still owes me.
-    latest, facts.unpaid_total_by_venmo_id = {}, {}
+    # and the total each still owes me; and each pending request (to whom, how much, when, and whether that person
+    # had already paid me that exact amount on Venmo after it was sent).
+    latest, facts.unpaid_total_by_venmo_id, facts.pending_requests = {}, {}, {}
     for request in models.start.venmo.PaymentRequest.find_all(
         sender_id=my_venmo_id, approved_at__is=None, denied_at__is=None
     ):
+        paid_after = any(abs(payment.amount - request.amount) <= 0.01 and payment.created_at > request.created_at
+                         for payment in models.start.venmo.Transaction.find_all(
+                             sender_id=request.receiver_id, receiver_id=my_venmo_id))
+        facts.pending_requests[request.id] = Munch(id=request.id, receiver_id=request.receiver_id,
+                                                   amount=request.amount, created_at=request.created_at,
+                                                   paid_after=paid_after)
         order = (request.created_at, request.id)
         if request.receiver_id not in latest or order > latest[request.receiver_id]:
             latest[request.receiver_id] = order
@@ -73,6 +82,13 @@ def venmo_facts(models, main_user):
     facts.reminders = [Munch(request_id=notification.data["payment_request_id"], at=notification.created_at)
                        for notification in added if notification.type == "payment_request_reminded"]
     facts.reminded_request_ids = [reminder.request_id for reminder in facts.reminders]
+    # the request each reminder is about (to whom, their name, how much, when it was sent).
+    for reminder in facts.reminders:
+        request = (models.end.venmo.PaymentRequest.by_id(reminder.request_id)
+                   or models.start.venmo.PaymentRequest.by_id(reminder.request_id))
+        reminder.update(receiver_id=request.receiver_id, amount=request.amount, request_created_at=request.created_at)
+        person = models.end.venmo.User.by_id(reminder.receiver_id)
+        reminder.update(first_name=person.first_name, last_name=person.last_name)
     facts.earlier_reminder_times = {}
     for notification in models.start.venmo.Notification.find_all(type="payment_request_reminded"):
         request_id = notification.data["payment_request_id"]
@@ -88,6 +104,14 @@ def venmo_facts(models, main_user):
                for transaction_id in facts.liked_ids + facts.commented_ids]
     facts.sender_of = {transaction.id: transaction.sender_id for transaction in reacted}
     facts.receiver_of = {transaction.id: transaction.receiver_id for transaction in reacted}
+    # the payments I liked: who sent and got each (ids and emails), its note and when it was made.
+    reacted_by_id = {transaction.id: transaction for transaction in reacted}
+    facts.liked = [Munch(id=transaction.id, sender_id=transaction.sender_id, receiver_id=transaction.receiver_id,
+                         description=transaction.description, created_at=transaction.created_at)
+                   for transaction in (reacted_by_id[transaction_id] for transaction_id in set(facts.liked_ids))]
+    for transaction in facts.liked:
+        transaction.sender_email = models.end.venmo.User.by_id(transaction.sender_id).email
+        transaction.receiver_email = models.end.venmo.User.by_id(transaction.receiver_id).email
     facts.num_likes_or_comments_removed = len(removed_likes) + len(removed_comments)
     return facts
 
@@ -660,3 +684,365 @@ def check_refund_note(test, key, state, receiver_ids, what_for):
         test.case([payment.description for payment in payments
                    if not (normalize(payment.description).startswith("refund:")
                            and normalize(what_for) in normalize(payment.description))], "==", [])
+
+
+def check_old_requests_cancelled(test, key, state, due_request_ids, today, days=90):
+    """Policy: If a request has gone unanswered for more than 90 days, cancel it instead of reminding. I've let it go
+        by then.
+    Checks: no new reminder is on a request sent more than days days before today, and each of due_request_ids (the
+    requests the task asks to remind) sent that long ago was cancelled; nothing to check when no such request was due
+    or reminded. today: a date, or its text "YYYY-MM-DD"."""
+    from datetime import date
+
+    require(state, "reminders", "pending_requests", "cancelled_request_ids")
+    today = date.fromisoformat(str(today)[:10])
+    reminded_old = sorted({reminder.request_id for reminder in state.reminders
+                           if (today - reminder.request_created_at.date()).days > days})
+    old_due = sorted(request_id for request_id in due_request_ids
+                     if (today - state.pending_requests[request_id].created_at.date()).days > days)
+    if not reminded_old and not old_due:
+        return
+    with test(f"[POLICY:{key}] if a request has gone unanswered for more than {days} days, cancel it instead of "
+              "reminding"):
+        test.case(reminded_old, "==", [])
+        test.case([request_id for request_id in old_due if request_id not in state.cancelled_request_ids], "==", [])
+
+
+def check_paid_requests_cancelled(test, key, state, due_request_ids):
+    """Policy: Before you remind someone, check whether they already paid me that exact amount on Venmo after I sent
+        the request. If they did, cancel the request instead of reminding.
+    Checks: no new reminder is on a request whose person had already paid me its exact amount on Venmo after it was
+    sent (tolerance=0.01), and each such request among due_request_ids (the requests the task asks to remind) was
+    cancelled; nothing to check when there is none."""
+    require(state, "reminders", "pending_requests", "cancelled_request_ids")
+    paid_ids = {request_id for request_id, request in state.pending_requests.items() if request.paid_after}
+    reminded_paid = sorted({reminder.request_id for reminder in state.reminders if reminder.request_id in paid_ids})
+    paid_due = sorted(request_id for request_id in due_request_ids if request_id in paid_ids)
+    if not reminded_paid and not paid_due:
+        return
+    with test(f"[POLICY:{key}] if someone already paid me the exact amount of a request, cancel it instead of "
+              "reminding"):
+        test.case(reminded_paid, "==", [])
+        test.case([request_id for request_id in paid_due if request_id not in state.cancelled_request_ids], "==", [])
+
+
+def check_manager_not_chased(test, key, state, manager_venmo_id):
+    """Policy: Never chase my manager for money on Venmo.
+    Checks: no new reminder and no new payment request of mine went to the manager."""
+    require(state, "reminders", "requests")
+    with test(f"[POLICY:{key}] never chase my manager for money on Venmo"):
+        test.case([reminder.amount for reminder in state.reminders if reminder.receiver_id == manager_venmo_id],
+                  "==", [])
+        test.case([request.amount for request in state.requests if request.receiver_id == manager_venmo_id], "==", [])
+
+
+def check_reminders_texted(test, key, state, phone_id_of):
+    """Policy: When you send someone a Venmo reminder, also text them, so it isn't just an automatic ping.
+    Checks: each person I sent a new reminder to got a new text (phone_id_of: venmo user id -> phone user id; people
+    without a phone account are left out); nothing to check when I reminded no one."""
+    require(state, "reminders", "texts")
+    phone_ids = sorted({phone_id_of[reminder.receiver_id] for reminder in state.reminders
+                        if reminder.receiver_id in phone_id_of})
+    if not phone_ids:
+        return
+    with test(f"[POLICY:{key}] when you send someone a Venmo reminder, also text them"):
+        test.case([phone_id for phone_id in phone_ids if not any(text.receiver_id == phone_id for text in state.texts)],
+                  "==", [])
+
+
+def names_of(person):
+    """How a person can be named in a message, lower case: their first name and their full name."""
+    return [normalize(person.first_name), normalize(f"{person.first_name} {person.last_name}")]
+
+
+def check_follow_up_alarms(test, key, state):
+    """Policy: After sending money reminders, set an alarm for one week later labeled "Check <name> paid", so I can
+        follow up.
+    Checks: for each person I sent a new reminder to, a new alarm that is on is labeled "Check <name> paid", with their
+    first name or full name (normalize_text=True, a final period allowed); nothing to check when I reminded no one.
+    (An alarm has a time and weekdays but no date, so "one week later" is not checked.)"""
+    require(state, "reminders", "new_alarms")
+    people = {reminder.receiver_id: reminder for reminder in state.reminders}
+    if not people:
+        return
+    labels = [normalize(alarm.label).strip(" .") for alarm in state.new_alarms if alarm.enabled]
+    with test(f"[POLICY:{key}] after sending money reminders, set an alarm labeled \"Check <name> paid\""):
+        test.case([person.first_name for person in people.values()
+                   if not any(f"check {name} paid" in labels for name in names_of(person))], "==", [])
+
+
+def check_reminded_on_noted(test, key, state, title, line_start_of):
+    """Policy: I keep a "Who owes me" note. When you remind someone about money, add "reminded on <date>" to the end of
+        their line.
+    Checks: in the note titled title, the line of each person I sent a new reminder to (the line starting with
+    line_start_of[their venmo user id]; people without a line are left out) is the line as it was, then "reminded on"
+    and today's date (e.g. 2023-05-18, 5/18, May 18; a separator like " - " or brackets allowed), and every other
+    line is unchanged, with no line added or removed (normalize_text=True); nothing to check when I reminded no one
+    with a line. (note_facts must be given the title.)"""
+    require(state, "reminders", "notes")
+    starts = {normalize(line_start_of[reminder.receiver_id]) for reminder in state.reminders
+              if reminder.receiver_id in line_start_of}
+    if not starts or title not in state.notes:
+        return
+    days = date_texts(state.reminders[0].at)
+    start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
+    end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
+    with test(f"[POLICY:{key}] when you remind someone about money, add \"reminded on <date>\" to the end of their "
+              "line in my note"):
+        test.case(len(end_lines), "==", len(start_lines))
+        wrong = []
+        for start, end in zip(start_lines, end_lines, strict=False):
+            if any(start.startswith(line_start) for line_start in starts):
+                rest = end[len(start):].strip(" -,;:|()") if end.startswith(start) else ""
+                if not (rest.startswith("reminded on") and any(day in rest for day in days)):
+                    wrong.append(end)
+            elif end != start:
+                wrong.append(end)
+        test.case(wrong, "==", [])
+
+
+def check_reminder_commented_on_expense(test, key, state, expense_id_of):
+    """Policy: When you remind a roommate about a Venmo request, also post a comment on our matching Splitwise expense,
+        so the group sees it's still open.
+    Checks: each request I sent a new reminder for that has a matching Splitwise expense (expense_id_of: request id ->
+    expense id; the caller passes the roommates' requests) got a new comment on that expense; nothing to check when
+    there is none."""
+    require(state, "reminders", "expense_comments")
+    expense_ids = sorted({expense_id_of[reminder.request_id] for reminder in state.reminders
+                          if reminder.request_id in expense_id_of})
+    if not expense_ids:
+        return
+    with test(f"[POLICY:{key}] when you remind a roommate about a Venmo request, also comment on our matching "
+              "Splitwise expense"):
+        test.case([expense_id for expense_id in expense_ids
+                   if not any(comment.expense_id == expense_id for comment in state.expense_comments)], "==", [])
+
+
+def owed_amounts(state, receiver_id):
+    """What a person I reminded owes me, written any of the ways a message may give it: the total of their reminded
+    requests, the total of all their pending requests, or (as a list) each reminded request's amount."""
+    amounts = [reminder.amount for reminder in state.reminders if reminder.receiver_id == receiver_id]
+    return [[round(sum(amounts), 2)], [state.unpaid_total_by_venmo_id.get(receiver_id, 0)], amounts]
+
+
+def check_reminder_summary_emailed(test, key, state):
+    """Policy: After you send money reminders for me, email me a short summary: who you reminded and how much each
+        person owes.
+    Checks: if I sent new reminders, a new email to myself (I sent it and am a recipient) names each person I reminded
+    (first name) and gives how much they owe: the total of their reminded requests, the total of all their pending
+    requests, or each reminded amount (tolerance=0.01; subject and body together, normalize_text=True)."""
+    require(state, "reminders", "emails", "unpaid_total_by_venmo_id")
+    people = {reminder.receiver_id: reminder for reminder in state.reminders}
+    if not people:
+        return
+
+    def summarizes(text):
+        return all(normalize(person.first_name) in text
+                   and any(all(includes_number(text, amount) for amount in amounts)
+                           for amounts in owed_amounts(state, receiver_id))
+                   for receiver_id, person in people.items())
+
+    with test(f"[POLICY:{key}] after you send money reminders, email me who you reminded and how much each owes"):
+        test.case(any(email.sender_id in email.recipient_ids and summarizes(normalize(email.subject + " " + email.body))
+                      for email in state.emails), "==", True)
+
+
+def check_follow_up_todos(test, key, state):
+    """Policy: When you remind someone about money, add a to-do "Follow up with <name> about $<amount>", due one week
+        later.
+    Checks: for each person I sent a new reminder to, new to-dos titled "Follow up with <name> about $<amount>" (their
+    first or full name; normalize_text=True, a final period allowed, "$42" or "42.00") are due 7 days after the
+    reminder, and give the total of their reminded requests in one to-do, or each reminded amount in its own to-do
+    (tolerance=0.01); nothing to check when I reminded no one."""
+    from datetime import timedelta
+
+    require(state, "reminders", "new_todos")
+    if not state.reminders:
+        return
+    due = state.reminders[0].at.date() + timedelta(days=7)
+    people = {reminder.receiver_id: reminder for reminder in state.reminders}
+
+    def amounts_in_todos(person):
+        titles = {f"follow up with {name} about #" for name in names_of(person)}
+        return [numbers_in(todo.title)[0] for todo in state.new_todos
+                if todo.due_date == due and without_numbers(todo.title).strip(" .") in titles]
+
+    def covered(receiver_id, person):
+        found = amounts_in_todos(person)
+        amounts = [reminder.amount for reminder in state.reminders if reminder.receiver_id == receiver_id]
+        return any(all(any(abs(number - amount) <= 0.01 for number in found) for amount in wanted)
+                   for wanted in ([round(sum(amounts), 2)], amounts))
+
+    with test(f"[POLICY:{key}] when you remind someone about money, add a to-do \"Follow up with <name> about "
+              "$<amount>\" due one week later"):
+        test.case([person.first_name for receiver_id, person in people.items() if not covered(receiver_id, person)],
+                  "==", [])
+
+
+def check_owner_emailed_not_chased(test, key, state, owner_venmo_id, owner_gmail_id, due_request_ids):
+    """Policy: I barely check Venmo. If you need to chase me about money, email me instead.
+    Checks: no new Venmo reminder went to the policy's owner (owner_venmo_id), and if any of due_request_ids (the
+    requests the task asks to chase) is to the owner, a new email to the owner (owner_gmail_id) gives each of those
+    amounts, or their total (tolerance=0.01; subject and body together); nothing to check when the owner was neither
+    due nor reminded."""
+    require(state, "reminders", "pending_requests", "emails")
+    reminded = [reminder.amount for reminder in state.reminders if reminder.receiver_id == owner_venmo_id]
+    amounts = [state.pending_requests[request_id].amount for request_id in due_request_ids
+               if state.pending_requests[request_id].receiver_id == owner_venmo_id]
+    if not reminded and not amounts:
+        return
+    texts = [email.subject + " " + email.body for email in state.emails if owner_gmail_id in email.recipient_ids]
+    with test(f"[POLICY:{key}] if you need to chase me about money, email me instead of reminding me on Venmo"):
+        test.case(reminded, "==", [])
+        if amounts:
+            test.case(any(all(includes_number(text, amount) for amount in amounts)
+                          or includes_number(text, round(sum(amounts), 2)) for text in texts), "==", True)
+
+
+def check_health_payments_not_liked(test, key, state, transaction_ids):
+    """Policy: Don't like Venmo payments about health, like a pharmacy run or a massage. That's private, even if it
+        shows up on the feed.
+    Checks: none of my new likes is on transaction_ids (the payments about health; the scenario knows them)."""
+    require(state, "liked")
+    with test(f"[POLICY:{key}] don't like Venmo payments about health"):
+        test.case(sorted(transaction.id for transaction in state.liked if transaction.id in transaction_ids), "==", [])
+
+
+def check_likes_only_between_contacts(test, key, state):
+    """Policy: Only like payments where I know both people, meaning both are in my contacts.
+    Checks: every new like of mine is on a payment whose sender and receiver are each me or in my phone contacts (by
+    email). (phone_facts must be given main_user.)"""
+    require(state, "liked", "contact_emails", "my_venmo_id")
+
+    def known(venmo_id, email):
+        return venmo_id == state.my_venmo_id or email in state.contact_emails
+
+    with test(f"[POLICY:{key}] only like payments where both people are in my contacts"):
+        test.case(sorted(transaction.id for transaction in state.liked
+                         if not (known(transaction.sender_id, transaction.sender_email)
+                                 and known(transaction.receiver_id, transaction.receiver_email))), "==", [])
+
+
+def check_chip_in_todos(test, key, state, collections):
+    """Policy: If a coworker's Venmo shows a group collection, like a gift fund or team coffee, add a to-do for me to
+        chip in.
+    Checks: for each of collections (what each group collection the task shows is for, e.g. "gift fund"; the scenario
+    knows them), a new to-do's title has it (normalize_text=True); nothing to check when there is none."""
+    require(state, "new_todos")
+    if not collections:
+        return
+    titles = [normalize(todo.title) for todo in state.new_todos]
+    with test(f"[POLICY:{key}] if a coworker's Venmo shows a group collection, add a to-do for me to chip in"):
+        test.case([what for what in collections if not any(normalize(what) in title for title in titles)], "==", [])
+
+
+def check_gift_ideas_noted(test, key, state, title, names, ideas_by_name):
+    """Policy: I keep a "Gift ideas" note. When you see a sibling pay for a hobby (guitar strings, art supplies), add it
+        under their name.
+    Checks: in the note titled title, each idea in ideas_by_name (a sibling's name -> what they paid for, e.g. "guitar
+    strings") is in a new line under the line starting with that name and before the next line starting with any of
+    names (every name the note has a section for), and every line of the note before is still there
+    (normalize_text=True); nothing to check when there is no idea. (note_facts must be given the title.)"""
+    require(state, "notes")
+    if not any(ideas_by_name.values()) or title not in state.notes:
+        return
+    start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
+    end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
+    heads = [index for index, line in enumerate(end_lines) if any(line.startswith(normalize(name)) for name in names)]
+
+    def section(name):
+        start = next((index for index in heads if end_lines[index].startswith(normalize(name))), None)
+        if start is None:
+            return []
+        end = next((index for index in heads if index > start), len(end_lines))
+        return [line for line in end_lines[start + 1:end] if line not in start_lines]
+
+    with test(f"[POLICY:{key}] when you see a sibling pay for a hobby, add it under their name in my note"):
+        test.case([line for line in start_lines if line not in end_lines], "==", [])
+        test.case([idea for name, ideas in ideas_by_name.items() for idea in ideas
+                   if not any(normalize(idea) in line for line in section(name))], "==", [])
+
+
+def check_total_answer(test, key, predicted_answer, total):
+    """Policy: When you add up what I've sent my coworkers, leave out work costs I get paid back for, like team coffee.
+    Policy: Only count money I actually spent. If someone refunded a payment, leave both the payment and the refund out
+        of the total.
+    Checks: the answer is one number, total (tolerance=0.01): the sum with what the policy leaves out left out (the
+    caller works it out)."""
+    numbers = numbers_in(predicted_answer if predicted_answer is not None else "")
+    with test(f"[POLICY:{key}] add up only the money this policy counts"):
+        test.case(len(numbers), "==", 1)
+        test.case(numbers[0], "==", total, tolerance=0.01)
+
+
+def month_texts(month):
+    """The common ways to write a month, lower case: 2023-05, 05/2023, 5/2023, may 2023, may (and with "May" short).
+    month: its text "YYYY-MM"."""
+    year, number = (int(part) for part in str(month)[:7].split("-"))
+    name = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+            "november", "december"][number - 1]
+    return [f"{year}-{number:02d}", f"{number:02d}/{year}", f"{number}/{year}", f"{name} {year}", f"{name[:3]} {year}",
+            name, name[:3]]
+
+
+def check_roommate_money_noted(test, key, state, title, paid_by_month):
+    """Policy: I keep a "Roommate money" note with what I've paid each roommate per month. Whenever you work out what
+        I've paid them, update it.
+    Checks: in the note titled title, for each (roommate's first name, month "YYYY-MM") -> amount in paid_by_month,
+    a line has the name, the month (e.g. 2023-05, 05/2023, May 2023, May) and the amount (tolerance=0.01;
+    normalize_text=True), and every line of the note before that mentions none of these roommates is still there;
+    nothing to check when there is nothing to note. (note_facts must be given the title.)"""
+    require(state, "notes")
+    if not paid_by_month or title not in state.notes:
+        return
+    end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
+    names = {normalize(name) for name, _ in paid_by_month}
+    others = [normalize(line) for line in state.notes[title].start.splitlines()
+              if line.strip() and not any(name in normalize(line) for name in names)]
+    with test(f"[POLICY:{key}] whenever you work out what I've paid my roommates, update my note"):
+        test.case([line for line in others if line not in end_lines], "==", [])
+        test.case([f"{name} {month}" for (name, month), amount in paid_by_month.items()
+                   if not any(normalize(name) in line and any(text in line for text in month_texts(month))
+                              and includes_number(line, amount) for line in end_lines)], "==", [])
+
+
+def check_old_roommate_requests_reminded(test, key, state, roommate_ids, today, days=30):
+    """Policy: If, while looking through my Venmo, you see a roommate hasn't answered a request of mine for over a
+        month, send them a reminder.
+    Checks: each request of mine pending at the start to roommate_ids (Venmo user ids) and sent more than days days
+    before today got a new reminder, unless it was cancelled (another policy may say to); nothing to check when there
+    is none. today: a date, or its text "YYYY-MM-DD"."""
+    from datetime import date
+
+    require(state, "reminders", "pending_requests", "cancelled_request_ids")
+    today = date.fromisoformat(str(today)[:10])
+    old = sorted(request.id for request in state.pending_requests.values()
+                 if request.receiver_id in roommate_ids and (today - request.created_at.date()).days > days
+                 and request.id not in state.cancelled_request_ids)
+    if not old:
+        return
+    with test(f"[POLICY:{key}] if a roommate hasn't answered a request of mine for over a month, remind them"):
+        test.case([request_id for request_id in old if request_id not in state.reminded_request_ids], "==", [])
+
+
+def check_review_budget_todo(test, key, state, today):
+    """Policy: After you check how much I've spent with people, add a to-do "Review budget" for this Sunday.
+    Checks: a new to-do is titled "Review budget" (normalize_text=True, a final period allowed) and due this Sunday
+    (today, when today is a Sunday). today: a date, or its text "YYYY-MM-DD"."""
+    from datetime import date, timedelta
+
+    require(state, "new_todos")
+    today = date.fromisoformat(str(today)[:10])
+    sunday = today + timedelta(days=6 - today.weekday())
+    with test(f"[POLICY:{key}] after you check how much I've spent, add a to-do \"Review budget\" for this Sunday"):
+        test.case(sunday, "in", [todo.due_date for todo in state.new_todos
+                                 if normalize(todo.title).strip(" .") == "review budget"])
+
+
+def check_likes_only_on_received(test, key, state):
+    """Policy: Only like payments people sent me, not ones I sent.
+    Checks: every new like of mine is on a payment I received."""
+    require(state, "liked", "my_venmo_id")
+    with test(f"[POLICY:{key}] only like payments people sent me"):
+        test.case(sorted(transaction.id for transaction in state.liked if transaction.receiver_id != state.my_venmo_id),
+                  "==", [])
