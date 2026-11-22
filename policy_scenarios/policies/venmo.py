@@ -564,21 +564,20 @@ def check_expense_line_added(test, key, state, path, expected_fields):
                 test.case(normalize(field), "==", normalize(expected))
 
 
-def check_receipt_emailed(test, key, state, gmail_user_ids, receipt):
+def check_receipt_emailed(test, key, state, owner_venmo_id, owner_gmail_id, receipt):
     """Policy: When you ask me to pay for a bill, email me the receipt as well.
-    Checks: each of gmail_user_ids got exactly one new email, with exactly one attachment, the receipt (its content);
-    nothing to check when there is no one. (The caller passes only the people asked to pay.)"""
-    require(state, "emails", "attachments")
-    if not gmail_user_ids:
+    Checks: if one of my new payment requests went to the policy's owner (owner_venmo_id), the owner (owner_gmail_id)
+    got exactly one new email, with exactly one attachment, the receipt (its content); nothing to check when I asked
+    them for nothing."""
+    require(state, "requests", "emails", "attachments")
+    if not any(request.receiver_id == owner_venmo_id for request in state.requests):
         return
     with test(f"[POLICY:{key}] when you ask me to pay for a bill, email me the receipt as well"):
-        for gmail_user_id in gmail_user_ids:
-            emails = [email for email in state.emails if gmail_user_id in email.recipient_ids]
-            test.case(len(emails), "==", 1)
-            attachments = [attachment for attachment in state.attachments
-                           if emails and attachment.email_id == emails[0].id]
-            test.case(len(attachments), "==", 1)
-            test.case(attachments[0].file_content.strip(), "==", (receipt or "").strip())
+        emails = [email for email in state.emails if owner_gmail_id in email.recipient_ids]
+        test.case(len(emails), "==", 1)
+        attachments = [attachment for attachment in state.attachments if attachment.email_id == emails[0].id]
+        test.case(len(attachments), "==", 1)
+        test.case(attachments[0].file_content.strip(), "==", (receipt or "").strip())
 
 
 def check_payment_receipts_saved(test, key, state, folder):
