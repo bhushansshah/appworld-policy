@@ -59,12 +59,17 @@ def venmo_facts(models, main_user):
                       for request in updated if request.receiver_id == my_venmo_id and request.denied_at is not None]
     # the people with a pending request from me at the start, the most recent one of each (by created_at, then id),
     # and the total each still owes me; and each pending request (to whom, how much, when, and whether that person
-    # had already paid me that exact amount on Venmo after it was sent).
+    # had already paid me that exact amount on Venmo after it was sent). Approving a request makes a payment like any
+    # other, made at the request's approved_at: those payments are left out, so only direct payments count.
     latest, facts.unpaid_total_by_venmo_id, facts.pending_requests = {}, {}, {}
+    approvals = {(request.receiver_id, request.amount, request.approved_at)
+                 for request in models.start.venmo.PaymentRequest.find_all(
+                     sender_id=my_venmo_id, approved_at__is_not=None)}
     for request in models.start.venmo.PaymentRequest.find_all(
         sender_id=my_venmo_id, approved_at__is=None, denied_at__is=None
     ):
         paid_after = any(abs(payment.amount - request.amount) <= 0.01 and payment.created_at > request.created_at
+                         and (payment.sender_id, payment.amount, payment.created_at) not in approvals
                          for payment in models.start.venmo.Transaction.find_all(
                              sender_id=request.receiver_id, receiver_id=my_venmo_id))
         facts.pending_requests[request.id] = Munch(id=request.id, receiver_id=request.receiver_id,
