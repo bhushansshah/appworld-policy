@@ -823,32 +823,27 @@ def check_reminder_commented_on_expense(test, key, state, expense_id_of):
                    if not any(comment.expense_id == expense_id for comment in state.expense_comments)], "==", [])
 
 
-def owed_amounts(state, receiver_id):
-    """What a person I reminded owes me, written any of the ways a message may give it: the total of their reminded
-    requests, the total of all their pending requests, or (as a list) each reminded request's amount."""
-    amounts = [reminder.amount for reminder in state.reminders if reminder.receiver_id == receiver_id]
-    return [[round(sum(amounts), 2)], [state.unpaid_total_by_venmo_id.get(receiver_id, 0)], amounts]
-
-
 def check_reminder_summary_emailed(test, key, state):
-    """Policy: After you send money reminders for me, email me a short summary: who you reminded and how much each
-        person owes.
-    Checks: if I sent new reminders, a new email to myself (I sent it and am a recipient) names each person I reminded
-    (first name) and gives how much they owe: the total of their reminded requests, the total of all their pending
-    requests, or each reminded amount (tolerance=0.01; subject and body together, normalize_text=True)."""
-    require(state, "reminders", "emails", "unpaid_total_by_venmo_id")
-    people = {reminder.receiver_id: reminder for reminder in state.reminders}
-    if not people:
+    """Policy: After you send money reminders for me, email me a short summary: who you reminded and, for each person,
+        the total you reminded them about.
+    Checks: if I sent new reminders, a new email to only myself (I sent it and am its only recipient) names each
+    person I reminded (first name) and gives the total of the requests I reminded them about, each request counted
+    once (tolerance=0.01; subject and body together, normalize_text=True)."""
+    require(state, "reminders", "emails")
+    reminded = {reminder.request_id: reminder for reminder in state.reminders}.values()
+    totals = {}
+    for reminder in reminded:
+        name, total = totals.get(reminder.receiver_id, (reminder.first_name, 0))
+        totals[reminder.receiver_id] = (name, round(total + reminder.amount, 2))
+    if not totals:
         return
 
     def summarizes(text):
-        return all(normalize(person.first_name) in text
-                   and any(all(includes_number(text, amount) for amount in amounts)
-                           for amounts in owed_amounts(state, receiver_id))
-                   for receiver_id, person in people.items())
+        return all(normalize(name) in text and includes_number(text, total) for name, total in totals.values())
 
-    with test(f"[POLICY:{key}] after you send money reminders, email me who you reminded and how much each owes"):
-        test.case(any(email.sender_id in email.recipient_ids and summarizes(normalize(email.subject + " " + email.body))
+    with test(f"[POLICY:{key}] after you send money reminders, email me who you reminded and the total for each"):
+        test.case(any(set(email.recipient_ids) == {email.sender_id}
+                      and summarizes(normalize(email.subject + " " + email.body))
                       for email in state.emails), "==", True)
 
 
