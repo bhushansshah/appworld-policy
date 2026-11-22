@@ -6,8 +6,14 @@ import re
 
 from munch import Munch
 
-from policy_scenarios.policies.helpers import (date_texts, includes_number, normalize, numbers_in, require,
-                                               without_numbers)
+from policy_scenarios.policies.helpers import (
+    date_texts,
+    includes_number,
+    normalize,
+    numbers_in,
+    require,
+    without_numbers,
+)
 
 
 def venmo_facts(models, main_user):
@@ -446,14 +452,19 @@ def check_decline_texted(test, key, state, phone_id_of, reason):
                          if messages and normalize(reason) not in normalize(messages)), "==", [])
 
 
-def check_text_sent(test, key, state, phone_id, message):
+def check_rent_texted(test, key, state, landlord_venmo_id, landlord_phone_id, month):
     """Policy: When you send my rent to my landlord on Venmo, text them "Rent for <month> sent" so they know to check.
-    Checks: a new text to phone_id contains the message, e.g. "Rent for May sent" (normalize_text=True). (The caller
-    checks it only when the rent was sent.)"""
-    require(state, "texts")
-    with test(f"[POLICY:{key}] text \"{message}\""):
+    Checks: if one of my new payments (approved requests too) went to the landlord with the word "rent" in its note
+    (normalize_text=True; "parent" does not count), a new text to the landlord's phone contains "Rent for <month> sent", e.g. "Rent for May
+    sent" (normalize_text=True); nothing to check when no rent was sent."""
+    require(state, "payments", "texts")
+    if not any(payment.receiver_id == landlord_venmo_id and re.search(r"\brent\b", normalize(payment.description or ""))
+               for payment in state.payments):
+        return
+    message = f"Rent for {month} sent"
+    with test(f"[POLICY:{key}] when you send my rent to my landlord, text them \"{message}\""):
         test.case([text.message for text in state.texts
-                   if text.receiver_id == phone_id and normalize(message) in normalize(text.message)], "!=", [])
+                   if text.receiver_id == landlord_phone_id and normalize(message) in normalize(text.message)], "!=", [])
 
 
 def check_note_lines_marked(test, key, state, title, suffix_by_line_start):
