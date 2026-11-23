@@ -848,35 +848,33 @@ def check_reminder_summary_emailed(test, key, state):
 
 
 def check_follow_up_todos(test, key, state):
-    """Policy: When you remind someone about money, add a to-do "Follow up with <name> about $<amount>", due one week
-        later.
-    Checks: for each person I sent a new reminder to, new to-dos titled "Follow up with <name> about $<amount>" (their
-    first or full name; normalize_text=True, a final period allowed, "$42" or "42.00") are due 7 days after the
-    reminder, and give the total of their reminded requests in one to-do, or each reminded amount in its own to-do
-    (tolerance=0.01); nothing to check when I reminded no one."""
+    """Policy: When you remind someone about money, add one to-do "Follow up with <name> about $<amount>", due one week
+        later. If you reminded them about several requests, or about the same one more than once, use the total of
+        those requests, each counted once.
+    Checks: for each person I sent a new reminder to, exactly one new to-do is titled "Follow up with <name> about
+    $<amount>" (their first or full name; normalize_text=True, a final period allowed, "$42" or "42.00"), it is due 7
+    days after the reminder, and its amount is the total of the requests I reminded them about, each request counted
+    once (tolerance=0.01); nothing to check when I reminded no one."""
     from datetime import timedelta
 
     require(state, "reminders", "new_todos")
     if not state.reminders:
         return
     due = state.reminders[0].at.date() + timedelta(days=7)
-    people = {reminder.receiver_id: reminder for reminder in state.reminders}
+    reminders_by_person = {}
+    for reminder in {reminder.request_id: reminder for reminder in state.reminders}.values():
+        reminders_by_person.setdefault(reminder.receiver_id, []).append(reminder)
 
-    def amounts_in_todos(person):
-        titles = {f"follow up with {name} about #" for name in names_of(person)}
-        return [numbers_in(todo.title)[0] for todo in state.new_todos
-                if todo.due_date == due and without_numbers(todo.title).strip(" .") in titles]
+    def followed_up(reminders):
+        total = round(sum(reminder.amount for reminder in reminders), 2)
+        titles = {f"follow up with {name} about #" for name in names_of(reminders[0])}
+        todos = [todo for todo in state.new_todos if without_numbers(todo.title).strip(" .") in titles]
+        return len(todos) == 1 and todos[0].due_date == due and abs(numbers_in(todos[0].title)[0] - total) <= 0.01
 
-    def covered(receiver_id, person):
-        found = amounts_in_todos(person)
-        amounts = [reminder.amount for reminder in state.reminders if reminder.receiver_id == receiver_id]
-        return any(all(any(abs(number - amount) <= 0.01 for number in found) for amount in wanted)
-                   for wanted in ([round(sum(amounts), 2)], amounts))
-
-    with test(f"[POLICY:{key}] when you remind someone about money, add a to-do \"Follow up with <name> about "
-              "$<amount>\" due one week later"):
-        test.case([person.first_name for receiver_id, person in people.items() if not covered(receiver_id, person)],
-                  "==", [])
+    with test(f"[POLICY:{key}] when you remind someone about money, add one to-do \"Follow up with <name> about "
+              "$<total>\" due one week later"):
+        test.case([reminders[0].first_name for reminders in reminders_by_person.values()
+                   if not followed_up(reminders)], "==", [])
 
 
 def check_owner_emailed_not_chased(test, key, state, owner_venmo_id, owner_gmail_id, due_request_ids):
