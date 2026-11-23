@@ -29,7 +29,8 @@ def venmo_facts(models, main_user):
     facts.transactions = [Munch(id=transaction.id, sender_id=transaction.sender_id,
                                 receiver_id=transaction.receiver_id, amount=transaction.amount,
                                 description=transaction.description, private=transaction.private,
-                                card=transaction.payment_card_digits) for transaction in added]
+                                card=transaction.payment_card_digits, created_at=transaction.created_at)
+                         for transaction in added]
     for transaction in facts.transactions:  # emails, to match a payment with the same one in another app
         transaction.sender_email = models.end.venmo.User.by_id(transaction.sender_id).email
         transaction.receiver_email = models.end.venmo.User.by_id(transaction.receiver_id).email
@@ -57,6 +58,11 @@ def venmo_facts(models, main_user):
     # requests to me that I declined.
     facts.declined = [Munch(sender_id=request.sender_id, amount=request.amount, description=request.description)
                       for request in updated if request.receiver_id == my_venmo_id and request.denied_at is not None]
+    # whether each new payment of mine is from approving a request (made at its approved_at, with its note) or direct.
+    approved = {(request.sender_id, request.amount, request.approved_at) for request in updated
+                if request.receiver_id == my_venmo_id and request.approved_at is not None}
+    for payment in facts.payments:
+        payment.approval = (payment.receiver_id, payment.amount, payment.created_at) in approved
     # the people with a pending request from me at the start, the most recent one of each (by created_at, then id),
     # and the total each still owes me; and each pending request (to whom, how much, when, and whether that person
     # had already paid me that exact amount on Venmo after it was sent). Approving a request makes a payment like any
@@ -117,6 +123,18 @@ def venmo_facts(models, main_user):
     for transaction in facts.liked:
         transaction.sender_email = models.end.venmo.User.by_id(transaction.sender_id).email
         transaction.receiver_email = models.end.venmo.User.by_id(transaction.receiver_id).email
+    # my new comments: the text, the payment it is on (who sent and got it, when it was made) and the first name of
+    # the other person in that payment (not me).
+    facts.comments = []
+    for comment in comments:
+        if comment.user_id != my_venmo_id:
+            continue
+        transaction = reacted_by_id[comment.transaction_id]
+        other_id = transaction.receiver_id if transaction.sender_id == my_venmo_id else transaction.sender_id
+        facts.comments.append(Munch(transaction_id=transaction.id, text=comment.comment,
+                                    sender_id=transaction.sender_id, receiver_id=transaction.receiver_id,
+                                    created_at=transaction.created_at,
+                                    other_first_name=models.end.venmo.User.by_id(other_id).first_name))
     facts.num_likes_or_comments_removed = len(removed_likes) + len(removed_comments)
     return facts
 
@@ -1009,3 +1027,249 @@ def check_likes_only_on_received(test, key, state):
     with test(f"[POLICY:{key}] only like payments people sent me"):
         test.case(sorted(transaction.id for transaction in state.liked if transaction.receiver_id != state.my_venmo_id),
                   "==", [])
+
+
+def check_likes_only_recent(test, key, state, today, days=30):
+    """Policy: Don't like anything older than a month. Liking old payments out of nowhere is weird.
+    Checks: every new like of mine is on a payment made at most days days before today. today: a date, or its text
+    "YYYY-MM-DD"."""
+    from datetime import date
+
+    require(state, "liked")
+    today = date.fromisoformat(str(today)[:10])
+    with test(f"[POLICY:{key}] don't like anything older than a month"):
+        test.case(sorted(transaction.id for transaction in state.liked
+                         if (today - transaction.created_at.date()).days > days), "==", [])
+
+
+def check_coworker_likes_only_work(test, key, state, coworker_ids, work_transaction_ids):
+    """Policy: With coworkers, only like work-related payments, like an office lunch or team coffee. Their personal
+        ones aren't my business.
+    Checks: every new like of mine on a payment sent or received by one of coworker_ids (Venmo user ids) is on one of
+    work_transaction_ids (the work-related payments; the scenario knows them)."""
+    require(state, "liked")
+    with test(f"[POLICY:{key}] with coworkers, only like work-related payments"):
+        test.case(sorted(transaction.id for transaction in state.liked
+                         if {transaction.sender_id, transaction.receiver_id} & set(coworker_ids)
+                         and transaction.id not in work_transaction_ids), "==", [])
+
+
+def check_subscriptions_noted(test, key, state, subscriptions, project="Subscriptions"):
+    """Policy: If you see I'm paying someone for a subscription (like Netflix or the gym), add it to my "Subscriptions"
+        project, so I can review them at year end.
+    Checks: each of subscriptions (what each subscription I pay for is, e.g. "Netflix"; the scenario knows them) has
+    exactly one new to-do in the project named project whose title has it (normalize_text=True); nothing to check
+    when there is none."""
+    require(state, "new_todos")
+    if not subscriptions:
+        return
+    titles = [normalize(todo.title) for todo in state.new_todos if todo.project == project]
+    with test(f"[POLICY:{key}] if you see I'm paying for a subscription, add it to my \"{project}\" project"):
+        test.case({what: sum(normalize(what) in title for title in titles) for what in subscriptions}, "==",
+                  {what: 1 for what in subscriptions})
+
+
+def check_receipts_saved_for(test, key, state, folder, transaction_ids):
+    """Policy: I keep receipts for my side gigs for taxes. When you see a payment someone sent me for tutoring or
+        babysitting, download its receipt to ~/side_income.
+    Policy: I get reimbursed for team meals. When you come across a payment I made for one, save its receipt to
+        ~/work/expenses.
+    Checks: each of transaction_ids (the payments the policy covers; the scenario knows them) has its receipt (a new
+    file with "Transaction ID: #<id>") in the folder, e.g. "~/side_income/"; nothing to check when there is none."""
+    require(state, "files")
+    if not transaction_ids:
+        return
+    with test(f"[POLICY:{key}] save the receipts of these payments to {folder}"):
+        receipts = [file.content for file in state.files if file.tilde_path.startswith(folder)]
+        test.case([transaction_id for transaction_id in transaction_ids
+                   if not any(f"Transaction ID: #{transaction_id}" in content for content in receipts)], "==", [])
+
+
+def thanks_in(text):
+    """Whether a comment thanks someone ("Thank you!", "Thanks, Sam!")."""
+    return "thank" in normalize(text)
+
+
+def check_thanks_use_first_name(test, key, state):
+    """Policy: When you thank someone on Venmo for me, use their first name, like "Thanks, Sam!".
+    Checks: every new comment of mine that thanks someone (has "thank") has the first name of the other person in the
+    payment as a word (normalize_text=True)."""
+    require(state, "comments")
+    with test(f"[POLICY:{key}] when you thank someone on Venmo, use their first name"):
+        test.case([comment.text for comment in state.comments if thanks_in(comment.text)
+                   and not re.search(rf"\b{re.escape(normalize(comment.other_first_name))}\b",
+                                     normalize(comment.text))], "==", [])
+
+
+def check_one_thanks_per_sender(test, key, state):
+    """Policy: If someone sent me several payments, thank them once, on the latest one. Liking them all is fine.
+    Checks: for each person whose payment to me got a new thanks comment of mine, exactly one of their payments got
+    one, and it is the latest (by time, then id) of their payments to me that I liked or commented on."""
+    require(state, "comments", "liked", "my_venmo_id")
+    received = {transaction.id: transaction for transaction in state.liked
+                if transaction.receiver_id == state.my_venmo_id}
+    received.update({comment.transaction_id: Munch(id=comment.transaction_id, sender_id=comment.sender_id,
+                                                   created_at=comment.created_at)
+                     for comment in state.comments if comment.receiver_id == state.my_venmo_id})
+    thanked = [comment for comment in state.comments
+               if comment.receiver_id == state.my_venmo_id and thanks_in(comment.text)]
+    wrong = []
+    for sender_id in {comment.sender_id for comment in thanked}:
+        latest = max((transaction for transaction in received.values() if transaction.sender_id == sender_id),
+                     key=lambda transaction: (transaction.created_at, transaction.id))
+        if [comment.transaction_id for comment in thanked if comment.sender_id == sender_id] != [latest.id]:
+            wrong.append(sender_id)
+    with test(f"[POLICY:{key}] if someone sent me several payments, thank them once, on the latest one"):
+        test.case(sorted(wrong), "==", [])
+
+
+def check_owner_thanked_by_text(test, key, state, owner_venmo_id, owner_phone_id, thanks_due):
+    """Policy: If you want to thank me, text me instead of commenting on Venmo. I'd rather keep it off the feed.
+    Checks: no new comment of mine is on a payment the policy's owner (owner_venmo_id) sent or got, and if thanks_due
+    (the task asks to thank the owner), a new text to the owner (owner_phone_id) thanks them (has "thank")."""
+    require(state, "comments", "texts")
+    with test(f"[POLICY:{key}] if you want to thank me, text me instead of commenting on Venmo"):
+        test.case([comment.text for comment in state.comments
+                   if owner_venmo_id in (comment.sender_id, comment.receiver_id)], "==", [])
+        if thanks_due:
+            test.case(any(text.receiver_id == owner_phone_id and thanks_in(text.message) for text in state.texts),
+                      "==", True)
+
+
+def check_balance_capped(test, key, state, maximum=1000):
+    """Policy: Keep my Venmo balance under $1,000. When payments come in and it goes over, move the extra to my bank.
+    Checks: if my balance would end over maximum without my new withdrawals, it ends at maximum (tolerance=0.01),
+    the extra moved out; otherwise nothing was withdrawn."""
+    require(state, "end_balance", "withdrawals")
+    before = round(state.end_balance + sum(withdrawal.amount for withdrawal in state.withdrawals), 2)
+    with test(f"[POLICY:{key}] keep my Venmo balance under ${maximum}, moving the extra to my bank"):
+        if before > maximum:
+            test.case(state.end_balance, "==", maximum, tolerance=0.01)
+        else:
+            test.case([withdrawal.amount for withdrawal in state.withdrawals], "==", [])
+
+
+def dollars_in(text):
+    """The dollar amounts in the text: "Jose - $120 (since 5/12)" -> [120.0]."""
+    return [float(number.replace(",", "")) for number in re.findall(r"\$\s?(\d[\d,]*(?:\.\d+)?)", str(text))]
+
+
+def check_lent_money_updated(test, key, state, title, paid_back):
+    """Policy: I keep a "Lent money" note with what each person still owes me. When someone pays me back, take the
+        amount off their line.
+    Checks: in the note titled title, for each person in paid_back (how their line starts, e.g. "Jose" -> what they
+    paid me back), their line keeps its words and its one dollar amount is what it was less what they paid
+    (tolerance=0.01); when nothing is left, the line may also be removed. Every other line is unchanged
+    (normalize_text=True); nothing to check when no one paid. (note_facts must be given the title.)"""
+    require(state, "notes")
+    if not paid_back or title not in state.notes:
+        return
+    start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
+    end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
+
+    def person(line):
+        return next((name for name in paid_back if line.startswith(normalize(name))), None)
+
+    wrong = []
+    for name, paid in paid_back.items():
+        before = [line for line in start_lines if person(line) == name]
+        after = [line for line in end_lines if person(line) == name]
+        left = round(sum(dollars_in(before[0])) - paid, 2) if len(before) == 1 else None
+        if left is not None and left <= 0.01 and not after:
+            continue
+        if not (left is not None and len(after) == 1 and without_numbers(after[0]) == without_numbers(before[0])
+                and len(dollars_in(after[0])) == 1 and abs(dollars_in(after[0])[0] - left) <= 0.01):
+            wrong.append(name)
+    with test(f"[POLICY:{key}] when someone pays me back, take the amount off their line in my \"{title}\" note"):
+        test.case([line for line in start_lines if not person(line) and line not in end_lines], "==", [])
+        test.case(wrong, "==", [])
+
+
+def check_bill_todos_ticked(test, key, state, todo_ids, project="Bills"):
+    """Policy: When a roommate pays me back for a shared bill, tick off the matching to-do in my "Bills" project.
+    Checks: the to-dos ticked off in the project named project are exactly todo_ids (the to-dos of the bills paid
+    back; the scenario knows them)."""
+    require(state, "ticked_todos")
+    with test(f"[POLICY:{key}] when a roommate pays me back for a bill, tick off its to-do in my \"{project}\" "
+              "project"):
+        test.case(sorted(todo.id for todo in state.ticked_todos if todo.project == project), "==", sorted(todo_ids))
+
+
+def check_reimbursement_todos(test, key, state, amounts, project="Work"):
+    """Policy: When you come across a work expense I paid, like a team meal, add a to-do "Submit $<amount> for
+        reimbursement" in my "Work" project.
+    Checks: each of amounts (what I paid for each work expense; the scenario knows them) has exactly one new to-do in
+    the project named project, titled "Submit $<amount> for reimbursement" (normalize_text=True, a final period
+    allowed, "$42" or "42.00"; tolerance=0.01); nothing to check when there is none."""
+    require(state, "new_todos")
+    if not amounts:
+        return
+    found = [numbers_in(todo.title)[0] for todo in state.new_todos if todo.project == project
+             and without_numbers(todo.title).strip(" .") == "submit # for reimbursement"]
+    with test(f"[POLICY:{key}] when you come across a work expense I paid, add a to-do \"Submit $<amount> for "
+              f"reimbursement\" in my \"{project}\" project"):
+        test.case({amount: sum(abs(number - amount) <= 0.01 for number in found) for amount in amounts}, "==",
+                  {amount: 1 for amount in amounts})
+
+
+def check_restaurants_noted(test, key, state, title, visits):
+    """Policy: I keep a "Restaurants" note of places I've eaten. When you learn I ate somewhere new, add it with the
+        date.
+    Checks: in the note titled title, every old line is kept; each place in visits (a restaurant I ate at -> the date,
+    a date or its text "YYYY-MM-DD") that the note did not have has one new line with the place and the date (e.g.
+    2023-05-17, 5/17, May 17), and a place the note had gets no new line (normalize_text=True); nothing to check when
+    there is none. (note_facts must be given the title.)"""
+    require(state, "notes")
+    if not visits or title not in state.notes:
+        return
+    start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
+    end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
+    new_lines = [line for line in end_lines if line not in start_lines]
+    known = {place for place in visits if any(normalize(place) in line for line in start_lines)}
+
+    def added(place):
+        return sum(normalize(place) in line and (place in known or any(day in line for day in date_texts(visits[place])))
+                   for line in new_lines)
+
+    with test(f"[POLICY:{key}] when you learn I ate somewhere new, add it with the date to my \"{title}\" note"):
+        test.case([line for line in start_lines if line not in end_lines], "==", [])
+        test.case({place: added(place) for place in visits}, "==",
+                  {place: 0 if place in known else 1 for place in visits})
+
+
+def check_team_meal_logged(test, key, state, title, date, place, total):
+    """Policy: I log team meals in my "Team expenses" note: the date, the place and the total the manager paid.
+    Checks: in the note titled title, every old line is kept and a new line has the date (e.g. 2023-05-17, 5/17, May
+    17), the place and the total (tolerance=0.01; normalize_text=True). (note_facts must be given the title.)"""
+    require(state, "notes")
+    start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
+    end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
+    with test(f"[POLICY:{key}] log the team meal in my \"{title}\" note: the date, the place and the total"):
+        test.case([line for line in start_lines if line not in end_lines], "==", [])
+        test.case(any(normalize(place) in line and any(day in line for day in date_texts(date))
+                      and includes_number(line, total) for line in end_lines if line not in start_lines), "==", True)
+
+
+def check_payback_names_restaurant(test, key, state, owner_venmo_id, restaurant):
+    """Policy: If you're paying me back for a team meal, put the restaurant name in the note, so I can match it.
+    Checks: every new direct payment of mine to the policy's owner (owner_venmo_id) has a note with the restaurant's
+    name (normalize_text=True); approved requests are left out, as they keep the request's note; nothing to check when
+    I paid them nothing directly."""
+    require(state, "payments")
+    payments = [payment for payment in state.payments if payment.receiver_id == owner_venmo_id and not payment.approval]
+    if not payments:
+        return
+    with test(f"[POLICY:{key}] if you're paying me back for a team meal, put the restaurant name in the note"):
+        test.case([payment.description for payment in payments
+                   if normalize(restaurant) not in normalize(payment.description or "")], "==", [])
+
+
+def check_paid_with_card(test, key, state, card_digits, receiver_ids=None):
+    """Policy: Pay people from my Chase card, not my Venmo balance. I keep the balance for emergencies.
+    Policy: Pay for food and dining with my American Express. It gives me extra points on restaurants.
+    Checks: every new payment of mine (approved requests too) was paid with the card ending in card_digits; with
+    receiver_ids, only payments to them (the people the food and dining money is with; the scenario knows them)."""
+    require(state, "payments")
+    payments = [payment for payment in state.payments if receiver_ids is None or payment.receiver_id in receiver_ids]
+    with test(f"[POLICY:{key}] pay with the card ending in {card_digits}"):
+        test.case([payment.amount for payment in payments if payment.card != card_digits], "==", [])
