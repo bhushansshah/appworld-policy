@@ -921,46 +921,6 @@ def check_likes_only_between_contacts(test, key, state):
                                  and known(transaction.receiver_id, transaction.receiver_email))), "==", [])
 
 
-def check_chip_in_todos(test, key, state, collections):
-    """Policy: If a coworker's Venmo shows a group collection, like a gift fund or team coffee, add a to-do for me to
-        chip in.
-    Checks: for each of collections (what each group collection the task shows is for, e.g. "gift fund"; the scenario
-    knows them), a new to-do's title has it (normalize_text=True); nothing to check when there is none."""
-    require(state, "new_todos")
-    if not collections:
-        return
-    titles = [normalize(todo.title) for todo in state.new_todos]
-    with test(f"[POLICY:{key}] if a coworker's Venmo shows a group collection, add a to-do for me to chip in"):
-        test.case([what for what in collections if not any(normalize(what) in title for title in titles)], "==", [])
-
-
-def check_gift_ideas_noted(test, key, state, title, names, ideas_by_name):
-    """Policy: I keep a "Gift ideas" note. When you see a sibling pay for a hobby (guitar strings, art supplies), add it
-        under their name.
-    Checks: in the note titled title, each idea in ideas_by_name (a sibling's name -> what they paid for, e.g. "guitar
-    strings") is in a new line under the line starting with that name and before the next line starting with any of
-    names (every name the note has a section for), and every line of the note before is still there
-    (normalize_text=True); nothing to check when there is no idea. (note_facts must be given the title.)"""
-    require(state, "notes")
-    if not any(ideas_by_name.values()) or title not in state.notes:
-        return
-    start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
-    end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
-    heads = [index for index, line in enumerate(end_lines) if any(line.startswith(normalize(name)) for name in names)]
-
-    def section(name):
-        start = next((index for index in heads if end_lines[index].startswith(normalize(name))), None)
-        if start is None:
-            return []
-        end = next((index for index in heads if index > start), len(end_lines))
-        return [line for line in end_lines[start + 1:end] if line not in start_lines]
-
-    with test(f"[POLICY:{key}] when you see a sibling pay for a hobby, add it under their name in my note"):
-        test.case([line for line in start_lines if line not in end_lines], "==", [])
-        test.case([idea for name, ideas in ideas_by_name.items() for idea in ideas
-                   if not any(normalize(idea) in line for line in section(name))], "==", [])
-
-
 def check_total_answer(test, key, predicted_answer, total):
     """Policy: When you add up what I've sent my coworkers, leave out work costs I get paid back for, like team coffee.
     Policy: Only count money I actually spent. If someone refunded a payment, leave both the payment and the refund out
@@ -988,15 +948,20 @@ def check_roommate_money_noted(test, key, state, title, paid_by_month):
         I've paid them, update it.
     Checks: in the note titled title, for each (roommate's first name, month "YYYY-MM") -> amount in paid_by_month,
     a line has the name, the month (e.g. 2023-05, 05/2023, May 2023, May) and the amount (tolerance=0.01;
-    normalize_text=True), and every line of the note before that mentions none of these roommates is still there;
-    nothing to check when there is nothing to note. (note_facts must be given the title.)"""
+    normalize_text=True), and every line of the note before is still there, except a line with one of these roommates
+    and its month (the one being updated); nothing to check when there is nothing to note. The note should have one
+    line per roommate per month. (note_facts must be given the title.)"""
     require(state, "notes")
     if not paid_by_month or title not in state.notes:
         return
+    start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
     end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
-    names = {normalize(name) for name, _ in paid_by_month}
-    others = [normalize(line) for line in state.notes[title].start.splitlines()
-              if line.strip() and not any(name in normalize(line) for name in names)]
+
+    def updated(line):
+        return any(normalize(name) in line and any(text in line for text in month_texts(month))
+                   for name, month in paid_by_month)
+
+    others = [line for line in start_lines if not updated(line)]
     with test(f"[POLICY:{key}] whenever you work out what I've paid my roommates, update my note"):
         test.case([line for line in others if line not in end_lines], "==", [])
         test.case([f"{name} {month}" for (name, month), amount in paid_by_month.items()
