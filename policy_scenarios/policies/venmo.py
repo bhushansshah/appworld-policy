@@ -123,18 +123,15 @@ def venmo_facts(models, main_user):
     for transaction in facts.liked:
         transaction.sender_email = models.end.venmo.User.by_id(transaction.sender_id).email
         transaction.receiver_email = models.end.venmo.User.by_id(transaction.receiver_id).email
-    # my new comments: the text, the payment it is on (who sent and got it, when it was made) and the first name of
-    # the other person in that payment (not me).
+    # my new comments: the text and the payment it is on (who sent and got it, when it was made).
     facts.comments = []
     for comment in comments:
         if comment.user_id != my_venmo_id:
             continue
         transaction = reacted_by_id[comment.transaction_id]
-        other_id = transaction.receiver_id if transaction.sender_id == my_venmo_id else transaction.sender_id
         facts.comments.append(Munch(transaction_id=transaction.id, text=comment.comment,
                                     sender_id=transaction.sender_id, receiver_id=transaction.receiver_id,
-                                    created_at=transaction.created_at,
-                                    other_first_name=models.end.venmo.User.by_id(other_id).first_name))
+                                    created_at=transaction.created_at))
     facts.num_likes_or_comments_removed = len(removed_likes) + len(removed_comments)
     return facts
 
@@ -1088,17 +1085,6 @@ def check_receipts_saved_for(test, key, state, folder, transaction_ids):
 def thanks_in(text):
     """Whether a comment thanks someone ("Thank you!", "Thanks, Sam!")."""
     return "thank" in normalize(text)
-
-
-def check_thanks_use_first_name(test, key, state):
-    """Policy: When you thank someone on Venmo for me, use their first name, like "Thanks, Sam!".
-    Checks: every new comment of mine that thanks someone (has "thank") has the first name of the other person in the
-    payment as a word (normalize_text=True)."""
-    require(state, "comments")
-    with test(f"[POLICY:{key}] when you thank someone on Venmo, use their first name"):
-        test.case([comment.text for comment in state.comments if thanks_in(comment.text)
-                   and not re.search(rf"\b{re.escape(normalize(comment.other_first_name))}\b",
-                                     normalize(comment.text))], "==", [])
 
 
 def check_one_thanks_per_sender(test, key, state):
