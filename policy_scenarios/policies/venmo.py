@@ -1184,9 +1184,10 @@ def check_bill_todos_ticked(test, key, state, todo_ids, project="Bills"):
 def check_reimbursement_todos(test, key, state, amounts, project="Work"):
     """Policy: When you come across a work expense I paid, like a team meal, add a to-do "Submit $<amount> for
         reimbursement" in my "Work" project.
-    Checks: each of amounts (what I paid for each work expense; the scenario knows them) has exactly one new to-do in
-    the project named project, titled "Submit $<amount> for reimbursement" (normalize_text=True, a final period
-    allowed, "$42" or "42.00"; tolerance=0.01); nothing to check when there is none."""
+    Checks: the new to-dos titled "Submit $<amount> for reimbursement" in the project named project (normalize_text=
+    True, a final period allowed, "$42" or "42.00") have exactly the amounts in amounts (what I paid for each work
+    expense; the scenario knows them), one to-do per expense, none missing and none extra; nothing to check when
+    there is none."""
     require(state, "new_todos")
     if not amounts:
         return
@@ -1194,17 +1195,16 @@ def check_reimbursement_todos(test, key, state, amounts, project="Work"):
              and without_numbers(todo.title).strip(" .") == "submit # for reimbursement"]
     with test(f"[POLICY:{key}] when you come across a work expense I paid, add a to-do \"Submit $<amount> for "
               f"reimbursement\" in my \"{project}\" project"):
-        test.case({amount: sum(abs(number - amount) <= 0.01 for number in found) for amount in amounts}, "==",
-                  {amount: 1 for amount in amounts})
+        test.case(sorted(round(number, 2) for number in found), "==", sorted(round(amount, 2) for amount in amounts))
 
 
 def check_restaurants_noted(test, key, state, title, visits):
     """Policy: I keep a "Restaurants" note of places I've eaten. When you learn I ate somewhere new, add it with the
         date.
     Checks: in the note titled title, every old line is kept; each place in visits (a restaurant I ate at -> the date,
-    a date or its text "YYYY-MM-DD") that the note did not have has one new line with the place and the date (e.g.
-    2023-05-17, 5/17, May 17), and a place the note had gets no new line (normalize_text=True); nothing to check when
-    there is none. (note_facts must be given the title.)"""
+    a date or its text "YYYY-MM-DD") that the note did not have gets exactly one new line naming it, and that line
+    has the date (e.g. 2023-05-17, 5/17, May 17); a place the note had gets no new line (normalize_text=True);
+    nothing to check when there is none. (note_facts must be given the title.)"""
     require(state, "notes")
     if not visits or title not in state.notes:
         return
@@ -1213,14 +1213,14 @@ def check_restaurants_noted(test, key, state, title, visits):
     new_lines = [line for line in end_lines if line not in start_lines]
     known = {place for place in visits if any(normalize(place) in line for line in start_lines)}
 
-    def added(place):
-        return sum(normalize(place) in line and (place in known or any(day in line for day in date_texts(visits[place])))
-                   for line in new_lines)
+    def has_date(place, line):
+        return any(day in line for day in date_texts(visits[place]))
 
     with test(f"[POLICY:{key}] when you learn I ate somewhere new, add it with the date to my \"{title}\" note"):
         test.case([line for line in start_lines if line not in end_lines], "==", [])
-        test.case({place: added(place) for place in visits}, "==",
-                  {place: 0 if place in known else 1 for place in visits})
+        # for each place, one True/False per new line naming it: whether that line has the date
+        test.case({place: [has_date(place, line) for line in new_lines if normalize(place) in line] for place in visits},
+                  "==", {place: [] if place in known else [True] for place in visits})
 
 
 def check_team_meal_logged(test, key, state, title, date, place, total):
