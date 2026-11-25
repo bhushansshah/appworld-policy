@@ -3,7 +3,7 @@ triggers: sending or deleting messages, changing alarms (see __init__.py)."""
 
 from munch import Munch
 
-from policy_scenarios.policies.helpers import includes_number, normalize, plain, require
+from policy_scenarios.policies.helpers import includes_number, normalize, require, said_in
 
 
 def phone_facts(models, main_user=None):
@@ -144,12 +144,6 @@ def check_spam_numbers_noted(test, key, state, title, spam_numbers):
     with test(f"[POLICY:{key}] when you delete spam texts, add the number to my \"{title}\" note"):
         test.case([line for line in start_lines if line not in end_lines], "==", [])
         test.case([number for number in deleted if number not in digits], "==", [])
-
-
-def said_in(what, messages):
-    """Whether what (e.g. what a request was for) is in messages, comparing letters and digits only, as whole words:
-    "Record Store 🎶 Finds" is in "for the Record Store finds."."""
-    return f" {plain(what)} " in f" {plain(messages)} "
 
 
 def check_owed_total_texted(test, key, state, phone_id_of):

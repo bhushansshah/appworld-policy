@@ -14,6 +14,12 @@ def plain(text):
     return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text).lower()).split())
 
 
+def said_in(what, text):
+    """Whether what is in text as whole words, comparing letters and digits only (see plain): "Record Store 🎶 Finds"
+    is in "for the Record Store finds.", "work" is not in "homework"."""
+    return f" {plain(what)} " in f" {plain(text)} "
+
+
 def numbers_in(text):
     """Every number written in digits in the text: "$30", "30" and "30.00" are all 30.0."""
     return [float(number.replace(",", "")) for number in re.findall(r"\d[\d,]*(?:\.\d+)?", str(text))]
@@ -43,3 +49,10 @@ def date_texts(date):
                   "november", "december"][month - 1]
     return [f"{year}-{month:02d}-{day:02d}", f"{month}/{day}", f"{month:02d}/{day:02d}", f"{month_name} {day}",
             f"{month_name[:3]} {day}", f"{day} {month_name}", f"{day} {month_name[:3]}"]
+
+
+def has_date(text, date):
+    """Whether text has the date written one of the ways date_texts gives, as a whole (case does not matter): "May 18th"
+    and "on 5/18." have 2023-05-18, but "May 18" does not have May 1 and "15/18" does not have 5/18."""
+    text = normalize(text)
+    return any(re.search(rf"(?<![\w/-]){re.escape(day)}(?![\d/-])", text) for day in date_texts(date))

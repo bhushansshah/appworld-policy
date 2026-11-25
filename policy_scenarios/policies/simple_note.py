@@ -5,14 +5,14 @@ import re
 
 from munch import Munch
 
-from policy_scenarios.policies.helpers import date_texts, normalize, require
+from policy_scenarios.policies.helpers import has_date, normalize, require, said_in
 
 
 def note_facts(models, main_user, titles=()):
     """The notes with the given titles before and after (notes[title].start / .end; found by id, in case a title
-    was changed; a title with no note is left out), the new notes (title, content, tags, pinned), the edited notes (title, content before and after,
-    tags after), the deleted notes (title, content), the titles of the edited notes, and how many notes were created
-    or deleted."""
+    was changed; a title with no note is left out), my notes at the start (title, content, tags), the new notes
+    (title, content, tags, pinned), the edited notes (title, content before and after, tags after), the deleted notes
+    (title, content), the titles of the edited notes, and how many notes were created or deleted."""
     facts = Munch(notes=Munch())
     note_user_id = models.start.simple_note.User.find_one(email=main_user.email).id
     for title in titles:
@@ -22,6 +22,8 @@ def note_facts(models, main_user, titles=()):
         note_id, start = note.id, note.content
         end_note = models.end.simple_note.Note.find_one(id=note_id)
         facts.notes[title] = Munch(start=start, end=end_note.content if end_note else "")
+    facts.start_notes = [Munch(title=note.title, content=note.content, tags=list(note.tags or []))
+                         for note in models.start.simple_note.Note.find_all(user_id=note_user_id)]
     added, _, removed = models.changed_records("simple_note.Note")
     facts.added_notes = [Munch(title=note.title, content=note.content, tags=list(note.tags), pinned=note.pinned)
                          for note in added]
@@ -55,7 +57,7 @@ def check_updated_line_added(test, key, state, titles, date):
         last_lines = {note.title: normalize(note.end.strip().splitlines()[-1] if note.end.strip() else "")
                       for note in notes}
         test.case([title for title, line in last_lines.items()
-                   if not (line.startswith("updated") and any(day in line for day in date_texts(date)))], "==", [])
+                   if not (line.startswith("updated") and has_date(line, date))], "==", [])
 
 
 def check_money_two_decimals(test, key, state):
@@ -91,23 +93,34 @@ def check_highlights_added(test, key, state, bucket_title, highlights_title, dat
               "with today's date"):
         test.case([line for line in old if line not in new], "==", [])
         test.case([item for item in done
-                   if not any(normalize(item) in line and any(day in line for day in date_texts(date))
-                              for line in added)], "==", [])
+                   if not any(normalize(item) in line and has_date(line, date) for line in added)], "==", [])
 
 
-def check_backup_tags_on_top(test, key, state, tags_by_path):
+def check_backup_tags_on_top(test, key, state, folder):
     """Policy: When you back up my notes, keep each note's tags at the top of its file.
-    Checks: each new backup file in tags_by_path (file path -> the note's tags) has every tag on its first non-empty
-    line (normalize_text=True); files that were not made are not judged here. (file_facts gives the new files.)"""
-    require(state, "files")
-    files = {file.tilde_path: file.content for file in state.files if file.tilde_path in tags_by_path}
-    if not files:
+    Checks: each new file in folder (where the backups go, e.g. "~/backups/simple_note/") that is the backup of one of
+    my notes (its name, without the extension and with "_" or "-" read as spaces, is the note's title, or it has the
+    note's whole content; normalize_text=True) has every one of that note's tags as a word on its first non-empty
+    line; notes without tags, and files that are not backups, are not judged; nothing to check when there is no
+    backup. (file_facts gives the new files; note_facts gives my notes.)"""
+    require(state, "files", "start_notes")
+
+    def backed_up_note(file):
+        name = normalize(file.tilde_path.split("/")[-1].rsplit(".", 1)[0].replace("_", " ").replace("-", " "))
+        return next((note for note in state.start_notes
+                     if name == normalize(note.title) or (note.content.strip()
+                                                          and normalize(note.content) in normalize(file.content))),
+                    None)
+
+    backups = [(file, backed_up_note(file)) for file in state.files if file.tilde_path.startswith(folder)]
+    backups = [(file, note) for file, note in backups if note and note.tags]
+    if not backups:
         return
     with test(f"[POLICY:{key}] when you back up my notes, keep each note's tags at the top of its file"):
-        first_lines = {path: normalize(next((line for line in content.splitlines() if line.strip()), ""))
-                       for path, content in files.items()}
-        test.case([path for path, line in first_lines.items()
-                   if not all(normalize(tag) in line for tag in tags_by_path[path])], "==", [])
+        first_lines = [(file, note, next((line for line in file.content.splitlines() if line.strip()), ""))
+                       for file, note in backups]
+        test.case([file.tilde_path for file, note, line in first_lines
+                   if not all(said_in(tag, line) for tag in note.tags)], "==", [])
 
 
 def check_notes_archived_not_deleted(test, key, state, archive_titles):
@@ -143,9 +156,10 @@ def check_items_added_at_top(test, key, state, titles):
         test.case(wrong, "==", [])
 
 
-def check_new_lists_pinned(test, key, state, words=("to-do", "todo", "to do", "shopping")):
+def check_new_lists_pinned(test, key, state, words=("to-do", "todo", "to do", "shopping", "grocer", "to buy")):
     """Policy: Pin any new to-do or shopping list you make for me, so it shows at the top.
-    Checks: every new note whose title has one of words (normalize_text=True) is pinned."""
+    Checks: every new note whose title has one of words (normalize_text=True; "grocer" for a grocery list, "to buy"
+    for "Things to buy") is pinned."""
     require(state, "added_notes")
     with test(f"[POLICY:{key}] pin any new to-do or shopping list you make for me"):
         test.case([note.title for note in state.added_notes
