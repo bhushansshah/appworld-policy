@@ -1,9 +1,18 @@
 """Splitwise: the facts about Splitwise expenses and payments, and the checks of policies that a Splitwise action
 triggers: adding expenses or recording payments (see __init__.py)."""
 
+import re
+
 from munch import Munch
 
-from policy_scenarios.policies.helpers import date_texts, includes_number, normalize, require
+from policy_scenarios.policies.helpers import (
+    date_texts,
+    has_date,
+    includes_number,
+    normalize,
+    require,
+    said_in,
+)
 
 
 def splitwise_facts(models):
@@ -66,7 +75,7 @@ def check_payments_noted_venmo(test, key, state, venmo_payments):
     """Policy: When you record a payment in Splitwise for money that was sent on Venmo, set its note to exactly "Paid
         on Venmo".
     Checks: each new Splitwise payment that matches one of venmo_payments (payer email, receiver email, amount; the
-    Venmo payments the scenario knows of) has the note "Paid on Venmo" (normalize_text=True, a final period allowed)."""
+    Venmo payments the scenario knows of) has exactly the note "Paid on Venmo" (only spaces around it allowed)."""
     require(state, "splitwise_payments")
     payments = [payment for payment in state.splitwise_payments
                 if any(payment.payer_email == venmo.payer_email and payment.receiver_email == venmo.receiver_email
@@ -76,16 +85,17 @@ def check_payments_noted_venmo(test, key, state, venmo_payments):
     with test(f"[POLICY:{key}] when you record a Splitwise payment for money sent on Venmo, set its note to "
               "\"Paid on Venmo\""):
         test.case([payment.description for payment in payments
-                   if normalize(payment.description).strip(" .") != "paid on venmo"], "==", [])
+                   if payment.description.strip() != "Paid on Venmo"], "==", [])
 
 
-def check_shared_expenses_noted(test, key, state, title, what_for_by_amount, name_of, date):
+def check_shared_expenses_noted(test, key, state, title, name_of, date, what_for_by_amount=None):
     """Policy: When you add an expense to a Splitwise group, also add a line for it in my "Shared expenses" note: the
         date, what it was for, who paid and the amount.
     Checks: in the note titled title, every old line is kept, and each new group expense has a new line with the date
-    (e.g. 2023-05-18, 5/18, May 18), what it was for (what_for_by_amount: expense amount -> e.g. "electricity"), who
-    paid (name_of: email -> name) and the amount (tolerance=0.01); text with normalize_text=True; nothing to check when
-    no group expense was added. (note_facts must be given the title.)"""
+    (see has_date), what it was for (what_for_by_amount: expense amount -> e.g. "electricity"; else the expense's own
+    description; as words, see said_in), who paid (name_of: email -> a name, or a list of names that may be used, e.g.
+    ["Joe", "me"]) and the amount (tolerance=0.01; the date's own numbers do not count); nothing to check when no
+    group expense was added. (note_facts must be given the title.)"""
     require(state, "splitwise_expenses", "notes")
     expenses = [expense for expense in state.splitwise_expenses if expense.group]
     if not expenses:
@@ -93,28 +103,39 @@ def check_shared_expenses_noted(test, key, state, title, what_for_by_amount, nam
     start_lines = [normalize(line) for line in state.notes[title].start.splitlines() if line.strip()]
     end_lines = [normalize(line) for line in state.notes[title].end.splitlines() if line.strip()]
     new_lines = [line for line in end_lines if line not in start_lines]
+
+    def what_for(expense):
+        return next((word for amount, word in (what_for_by_amount or {}).items()
+                     if abs(amount - expense.amount) <= 0.01), expense.description)
+
+    def payer_names(expense):
+        names = name_of.get(expense.payer_email, expense.payer_email)
+        return [names] if isinstance(names, str) else names
+
+    def without_date(line):
+        return re.sub("|".join(re.escape(day) for day in date_texts(date)), " ", line)
+
+    def noted(expense, line):
+        return (has_date(line, date) and said_in(what_for(expense), line)
+                and any(said_in(name, line) for name in payer_names(expense))
+                and includes_number(without_date(line), expense.amount))
+
     with test(f"[POLICY:{key}] when you add an expense to a Splitwise group, add a line for it in my \"{title}\" "
               "note: the date, what it was for, who paid and the amount"):
         test.case([line for line in start_lines if line not in end_lines], "==", [])
         test.case([expense.description for expense in expenses
-                   if not any(any(day in line for day in date_texts(date))
-                              and all(normalize(word) in line for amount, word in what_for_by_amount.items()
-                                      if abs(amount - expense.amount) <= 0.01)
-                              and normalize(name_of.get(expense.payer_email, expense.payer_email)) in line
-                              and includes_number(line, expense.amount)
-                              for line in new_lines)], "==", [])
+                   if not any(noted(expense, line) for line in new_lines)], "==", [])
 
 
 def check_monthly_bills_have_month(test, key, state, bill_amounts, month):
     """Policy: When you add a monthly bill (rent, internet, electricity), put the month in its description, like
         "Internet - May".
     Checks: each new expense for an amount in bill_amounts (the monthly bills) has the bill's month, full or short
-    (e.g. "September" or "Sep"), as a word in its description (normalize_text=True)."""
+    (e.g. "September" or "Sep"), as a word in its description (see said_in: "Internet (May)" counts)."""
     require(state, "splitwise_expenses")
     bills = [expense for amount in bill_amounts for expense in matching(state.splitwise_expenses, amount)]
     if not bills:
         return
-    months = {normalize(month), normalize(month)[:3]}
     with test(f"[POLICY:{key}] when you add a monthly bill to Splitwise, put the month in its description"):
         test.case([bill.description for bill in bills
-                   if not months & set(normalize(bill.description).replace("-", " ").split())], "==", [])
+                   if not (said_in(month, bill.description) or said_in(month[:3], bill.description))], "==", [])
