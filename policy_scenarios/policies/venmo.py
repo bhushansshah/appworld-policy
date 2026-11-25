@@ -79,8 +79,8 @@ def venmo_facts(models, main_user):
                          for payment in models.start.venmo.Transaction.find_all(
                              sender_id=request.receiver_id, receiver_id=my_venmo_id))
         facts.pending_requests[request.id] = Munch(id=request.id, receiver_id=request.receiver_id,
-                                                   amount=request.amount, created_at=request.created_at,
-                                                   paid_after=paid_after)
+                                                   amount=request.amount, description=request.description,
+                                                   created_at=request.created_at, paid_after=paid_after)
         order = (request.created_at, request.id)
         if request.receiver_id not in latest or order > latest[request.receiver_id]:
             latest[request.receiver_id] = order
@@ -93,11 +93,12 @@ def venmo_facts(models, main_user):
     facts.reminders = [Munch(request_id=notification.data["payment_request_id"], at=notification.created_at)
                        for notification in added if notification.type == "payment_request_reminded"]
     facts.reminded_request_ids = [reminder.request_id for reminder in facts.reminders]
-    # the request each reminder is about (to whom, their name, how much, when it was sent).
+    # the request each reminder is about (to whom, their name, how much, what for, when it was sent).
     for reminder in facts.reminders:
         request = (models.end.venmo.PaymentRequest.by_id(reminder.request_id)
                    or models.start.venmo.PaymentRequest.by_id(reminder.request_id))
-        reminder.update(receiver_id=request.receiver_id, amount=request.amount, request_created_at=request.created_at)
+        reminder.update(receiver_id=request.receiver_id, amount=request.amount, description=request.description,
+                        request_created_at=request.created_at)
         person = models.end.venmo.User.by_id(reminder.receiver_id)
         reminder.update(first_name=person.first_name, last_name=person.last_name)
     facts.earlier_reminder_times = {}

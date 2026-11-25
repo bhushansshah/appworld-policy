@@ -8,6 +8,12 @@ def normalize(text):
     return " ".join(str(text).lower().split())
 
 
+def plain(text):
+    """Lower case letters and digits only, each run of anything else (spaces, punctuation, emojis) made one space:
+    "Skincare glow-up 💆" -> "skincare glow up"."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text).lower()).split())
+
+
 def numbers_in(text):
     """Every number written in digits in the text: "$30", "30" and "30.00" are all 30.0."""
     return [float(number.replace(",", "")) for number in re.findall(r"\d[\d,]*(?:\.\d+)?", str(text))]

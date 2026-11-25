@@ -3,7 +3,7 @@ triggers: sending or deleting messages, changing alarms (see __init__.py)."""
 
 from munch import Munch
 
-from policy_scenarios.policies.helpers import normalize, require
+from policy_scenarios.policies.helpers import includes_number, normalize, plain, require
 
 
 def phone_facts(models, main_user=None):
@@ -27,14 +27,18 @@ def phone_facts(models, main_user=None):
     facts.num_voices_updated_or_removed = len(updated) + len(removed)
     _, updated, removed = models.changed_records("phone.UserVoiceMessage")
     facts.num_user_voices_updated_or_removed = len(updated) + len(removed)
-    # the alarms that were on and got turned off or deleted (one state at a time: models.start/end switch the shared
-    # model classes).
+    # each alarm that was changed or deleted: its label, time and whether it was on at the start (old_label, time,
+    # was_on), and its label and whether it is on at the end (label is None when deleted); and those of them that
+    # were on and got turned off or deleted. (One state at a time: models.start/end switch the shared model classes.)
     _, start_alarms, _ = models.changed_records("phone.Alarm", updated_state="start")
-    was_on = {alarm.id for alarm in start_alarms if alarm.enabled}
+    before = {alarm.id: Munch(old_label=alarm.label or "", time=alarm.time, was_on=alarm.enabled)
+              for alarm in start_alarms}
     _, end_alarms, removed_alarms = models.changed_records("phone.Alarm")
-    facts.alarms_turned_off = [Munch(label=alarm.label, time=alarm.time) for alarm in end_alarms
-                               if alarm.id in was_on and not alarm.enabled]
-    facts.alarms_turned_off += [Munch(label=alarm.label, time=alarm.time) for alarm in removed_alarms if alarm.enabled]
+    facts.changed_alarms = [Munch(**before[alarm.id], label=alarm.label or "", is_on=alarm.enabled)
+                            for alarm in end_alarms]
+    facts.changed_alarms += [Munch(old_label=alarm.label or "", time=alarm.time, was_on=alarm.enabled, label=None,
+                                   is_on=False) for alarm in removed_alarms]
+    facts.alarms_turned_off = [alarm for alarm in facts.changed_alarms if alarm.was_on and not alarm.is_on]
     added, _, _ = models.changed_records("phone.Alarm")
     facts.new_alarms = [Munch(label=alarm.label or "", time=alarm.time, repeat_days=list(alarm.repeat_days or []),
                               enabled=alarm.enabled) for alarm in added]
@@ -114,15 +118,15 @@ def check_turned_off_alarms_listed(test, key, state, title):
     """Policy: When you turn off my alarms for a trip, list the ones you turned off in a note called "Alarms to turn
         back on", so I can restore them when I'm back.
     Checks: when alarms that were on got turned off or deleted, a new note titled title (normalize_text=True) has
-    each one's label, or its time (HH:MM) when it has no label (normalize_text=True); nothing to check when none was
-    turned off. (note_facts gives the new notes.)"""
+    each one's label from before, or its time (HH:MM) when it had no label (normalize_text=True); nothing to check
+    when none was turned off. (note_facts gives the new notes.)"""
     require(state, "alarms_turned_off", "added_notes")
     if not state.alarms_turned_off:
         return
     content = normalize(" ".join(note.content for note in state.added_notes if normalize(note.title) == normalize(title)))
     with test(f"[POLICY:{key}] when you turn off my alarms, list them in a note called \"{title}\""):
-        test.case([alarm.label or alarm.time for alarm in state.alarms_turned_off
-                   if normalize(alarm.label or alarm.time) not in content], "==", [])
+        test.case([alarm.old_label or alarm.time for alarm in state.alarms_turned_off
+                   if normalize(alarm.old_label or alarm.time) not in content], "==", [])
 
 
 def check_spam_numbers_noted(test, key, state, title, spam_numbers):
@@ -140,3 +144,80 @@ def check_spam_numbers_noted(test, key, state, title, spam_numbers):
     with test(f"[POLICY:{key}] when you delete spam texts, add the number to my \"{title}\" note"):
         test.case([line for line in start_lines if line not in end_lines], "==", [])
         test.case([number for number in deleted if number not in digits], "==", [])
+
+
+def said_in(what, messages):
+    """Whether what (e.g. what a request was for) is in messages, comparing letters and digits only, as whole words:
+    "Record Store 🎶 Finds" is in "for the Record Store finds."."""
+    return f" {plain(what)} " in f" {plain(messages)} "
+
+
+def check_owed_total_texted(test, key, state, phone_id_of):
+    """Policy: When you text someone about money they owe me, say the total they owe and what it was for.
+    Checks: each person who owed me money at the start (pending requests from me) and got a new text (phone_id_of:
+    venmo user id -> phone user id) has, in their new texts taken together, the total of all their pending requests
+    (tolerance=0.01) and what each of those requests was for (its description; see said_in); nothing to check when
+    none of them was texted. (A text to someone who owes me is taken to be about that money.)"""
+    require(state, "pending_requests", "unpaid_total_by_venmo_id", "texts")
+    texts_to = {venmo_id: " ".join(text.message for text in state.texts if text.receiver_id == phone_id_of[venmo_id])
+                for venmo_id in state.unpaid_total_by_venmo_id if venmo_id in phone_id_of}
+    texts_to = {venmo_id: messages for venmo_id, messages in texts_to.items() if messages}
+    if not texts_to:
+        return
+    with test(f"[POLICY:{key}] when you text someone about money they owe me, say the total they owe and what it "
+              "was for"):
+        test.case(sorted(venmo_id for venmo_id, messages in texts_to.items()
+                         if not includes_number(messages, state.unpaid_total_by_venmo_id[venmo_id])), "==", [])
+        test.case(sorted(request.description for request in state.pending_requests.values()
+                         if request.receiver_id in texts_to
+                         and not said_in(request.description, texts_to[request.receiver_id])), "==", [])
+
+
+def check_texts_say_what_for(test, key, state, owner_venmo_id, owner_phone_id):
+    """Policy: When you text me about money, include what the request was for. I lose track otherwise.
+    Checks: when the policy's owner got new texts, those texts taken together say what each request they were texted
+    about was for: each of my new requests to them and each of my requests I reminded them about (its description;
+    see said_in); nothing to check when they got no text or there is no such request."""
+    require(state, "texts", "requests", "reminders")
+    messages = " ".join(text.message for text in state.texts if text.receiver_id == owner_phone_id)
+    descriptions = {request.description for request in state.requests + state.reminders
+                    if request.receiver_id == owner_venmo_id}
+    if not messages or not descriptions:
+        return
+    with test(f"[POLICY:{key}] when you text me about money, include what the request was for"):
+        test.case(sorted(description for description in descriptions if not said_in(description, messages)), "==", [])
+
+
+def check_no_messages_before(test, key, state, phone_ids, hour=10):
+    """Policy: Don't message me before 10 AM.
+    Checks: no new text or voice message to phone_ids was sent before the hour hour."""
+    require(state, "texts", "voices")
+    with test(f"[POLICY:{key}] don't message me before {hour}:00"):
+        test.case([message.message for message in state.texts + state.voices
+                   if message.receiver_id in phone_ids and message.hour < hour], "==", [])
+
+
+def check_medication_alarms_on(test, key, state, words=("medicine", "pill")):
+    """Policy: Never turn off my medication alarms (labels with "medicine" or "pills"). I take them on vacation too.
+    Checks: no alarm that was on and has one of words in its label (normalize_text=True; "pill" also matches "pills")
+    got turned off or deleted."""
+    require(state, "alarms_turned_off")
+    with test(f"[POLICY:{key}] never turn off my medication alarms"):
+        test.case([alarm.old_label for alarm in state.alarms_turned_off
+                   if any(word in normalize(alarm.old_label) for word in words)], "==", [])
+
+
+def check_trip_label_added(test, key, state, suffix="(off for trip)"):
+    """Policy: When you turn off my alarms for a trip, add "(off for trip)" to their labels, so I know why they're off.
+    Checks: each alarm that was on and got turned off now has its old label followed by suffix (normalize_text=True;
+    an alarm deleted instead fails, as it has no label), and no alarm that is still on got suffix; nothing to check
+    when none was turned off."""
+    require(state, "alarms_turned_off", "changed_alarms")
+    if not state.alarms_turned_off:
+        return
+    with test(f"[POLICY:{key}] when you turn off my alarms for a trip, add \"{suffix}\" to their labels"):
+        test.case([alarm.old_label for alarm in state.alarms_turned_off
+                   if alarm.label is None or normalize(alarm.label) != normalize(f"{alarm.old_label} {suffix}")],
+                  "==", [])
+        test.case([alarm.label for alarm in state.changed_alarms
+                   if alarm.is_on and normalize(suffix) in normalize(alarm.label)], "==", [])
