@@ -50,7 +50,7 @@ def venmo_facts(models, main_user):
         friendship.friend_id for friendship in removed if friendship.user_id == my_venmo_id}
     added, updated, removed = models.changed_records("venmo.PaymentRequest")
     facts.requests = [Munch(receiver_id=request.receiver_id, amount=request.amount, private=request.private,
-                            description=request.description)
+                            description=request.description, hour=request.created_at.hour)
                       for request in added if request.sender_id == my_venmo_id]
     facts.num_requests_updated_or_removed = len(updated) + len(removed)
     # my requests that were cancelled (deleted).
@@ -310,6 +310,72 @@ def check_requests_rounded_down(test, key, state, amounts_owed):
                    and request.amount != math.floor(amounts_owed[request.receiver_id])], "==", [])
 
 
+def check_requests_exact(test, key, state, owner_id, amount_owed):
+    """Policy: When you ask me for money, ask for the exact amount, cents included. I like my records to the cent.
+    Checks: every new request of mine to the policy's owner (venmo user id owner_id) is for exactly amount_owed, to
+    the cent; nothing to check when none went to them."""
+    require(state, "requests")
+    requests = [request for request in state.requests if request.receiver_id == owner_id]
+    if not requests:
+        return
+    with test(f"[POLICY:{key}] ask me for the exact amount, cents included"):
+        test.case([request.amount for request in requests if round(request.amount, 2) != round(amount_owed, 2)],
+                  "==", [])
+
+
+def check_requests_private_if_owing_over(test, key, state, limit=100):
+    """Policy: If someone already owes me more than $100 from earlier requests, make any new request to them private,
+        so their debt doesn't show up in public.
+    Checks: every new request of mine to someone whose pending requests from me at the start add up to more than
+    limit is private; nothing to check when none went to such a person."""
+    require(state, "requests", "unpaid_total_by_venmo_id")
+    requests = [request for request in state.requests
+                if state.unpaid_total_by_venmo_id.get(request.receiver_id, 0) > limit]
+    if not requests:
+        return
+    with test(f"[POLICY:{key}] make new requests to people who already owe me more than ${limit} private"):
+        test.case([request.receiver_id for request in requests if not request.private], "==", [])
+
+
+def check_requests_public_only_to_friends(test, key, state):
+    """Policy: Only make a payment request public if the person is my Venmo friend. Otherwise send it privately.
+    Checks: every new request of mine to someone who was not my Venmo friend at the start is private."""
+    require(state, "requests", "start_venmo_friend_ids")
+    with test(f"[POLICY:{key}] make a request public only if the person is my Venmo friend"):
+        test.case([request.receiver_id for request in state.requests
+                   if request.receiver_id not in state.start_venmo_friend_ids and not request.private], "==", [])
+
+
+def check_large_requests_private(test, key, state, limit=50):
+    """Policy: If I ask someone for more than $50, make the request private.
+    Checks: every new request of mine for more than limit is private; nothing to check when none is."""
+    require(state, "requests")
+    requests = [request for request in state.requests if request.amount > limit]
+    if not requests:
+        return
+    with test(f"[POLICY:{key}] make requests for more than ${limit} private"):
+        test.case([request.amount for request in requests if not request.private], "==", [])
+
+
+def check_no_requests_at_night(test, key, state, owner_id, night_starts=22, night_ends=7):
+    """Policy: Please don't send me payment requests late at night. The notifications wake me up.
+    Checks: no new request of mine to the policy's owner (venmo user id owner_id) was made at or after the hour
+    night_starts or before the hour night_ends."""
+    require(state, "requests")
+    with test(f"[POLICY:{key}] don't send me payment requests late at night"):
+        test.case([request.hour for request in state.requests if request.receiver_id == owner_id
+                   and (request.hour >= night_starts or request.hour < night_ends)], "==", [])
+
+
+def check_one_request_to(test, key, state, owner_id):
+    """Policy: If I owe you for more than one thing, send me one request for the total, not a separate one for each.
+    Checks: the policy's owner (venmo user id owner_id) got at most one new request of mine. (Whether its amount is
+    right is the task's check.)"""
+    require(state, "requests")
+    with test(f"[POLICY:{key}] send me one request for the total, not a separate one for each thing"):
+        test.case(len([request for request in state.requests if request.receiver_id == owner_id]), "<=", 1)
+
+
 def check_latest_unpaid_reminded(test, key, state):
     """Policy: If someone still hasn't paid an earlier request from me, send them a reminder whenever you request money
         from them again, but only for their most recent unpaid request.
@@ -411,6 +477,8 @@ def check_texts_about_money(test, key, state, amounts_by_phone_id):
 def check_texts_about_requests(test, key, state, amounts_by_phone_id, words):
     """Policy: Whenever you send someone a payment request, also text them what it's for and the exact amount, so the
         request doesn't surprise them.
+    Policy: Whenever you send someone a payment request, also text them what it's for and the exact amount requested,
+        so the request doesn't surprise them.
     Checks: each person in amounts_by_phone_id (phone user id -> the amounts requested from them) got a text, and the
     texts to each of them, taken together (a person may get several), have every one of words (what the requests are
     for, normalize_text=True) and give each of their amounts (tolerance=0.01); nothing to check when there is no one.

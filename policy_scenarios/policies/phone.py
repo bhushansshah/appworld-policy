@@ -7,11 +7,13 @@ from policy_scenarios.policies.helpers import includes_number, normalize, requir
 
 
 def phone_facts(models, main_user=None):
-    """New texts and voice messages (to whom, what, at what hour), edited or deleted ones (the global message, or
-    someone's copy of it), new alarms, alarms turned off, and (given main_user) the emails of my contacts."""
+    """New texts and voice messages (to whom, what, at what hour; texts also on what weekday), edited or deleted ones
+    (the global message, or someone's copy of it), new alarms, alarms turned off, and (given main_user) the emails of
+    my contacts."""
     facts = Munch()
     added, updated, removed = models.changed_records("phone.GlobalTextMessage")
-    facts.texts = [Munch(receiver_id=text.receiver_id, message=text.message, hour=text.created_at.hour)
+    facts.texts = [Munch(receiver_id=text.receiver_id, message=text.message, hour=text.created_at.hour,
+                         weekday=text.created_at.strftime("%A"))
                    for text in added]
     facts.num_texts_updated_or_removed = len(updated) + len(removed)
     _, updated, removed = models.changed_records("phone.UserTextMessage")
@@ -64,6 +66,7 @@ def phone_ids_of_venmo_users(models, venmo_user_ids):
 
 def check_no_texts_to(test, key, state, phone_ids):
     """Policy: Please don't text me about money. A Venmo request is enough.
+    Policy: Please don't text me about money.
     Checks: no new text went to any of phone_ids."""
     require(state, "texts")
     with test(f"[POLICY:{key}] don't text these people"):
@@ -146,25 +149,28 @@ def check_spam_numbers_noted(test, key, state, title, spam_numbers):
         test.case([number for number in deleted if number not in digits], "==", [])
 
 
-def check_owed_total_texted(test, key, state, phone_id_of):
+def check_owed_total_texted(test, key, state, phone_id_of, what_for=True):
     """Policy: When you text someone about money they owe me, say the total they owe and what it was for.
+    Policy: When you text someone about money and they still owe me from earlier requests, also tell them the total
+        of those earlier requests. (what_for=False)
     Checks: each person who owed me money at the start (pending requests from me) and got a new text (phone_id_of:
     venmo user id -> phone user id) has, in their new texts taken together, the total of all their pending requests
-    (tolerance=0.01) and what each of those requests was for (its description; see said_in); nothing to check when
-    none of them was texted. (A text to someone who owes me is taken to be about that money.)"""
+    (tolerance=0.01) and, if what_for, what each of those requests was for (its description; see said_in); nothing to
+    check when none of them was texted. (A text to someone who owes me is taken to be about that money.)"""
     require(state, "pending_requests", "unpaid_total_by_venmo_id", "texts")
     texts_to = {venmo_id: " ".join(text.message for text in state.texts if text.receiver_id == phone_id_of[venmo_id])
                 for venmo_id in state.unpaid_total_by_venmo_id if venmo_id in phone_id_of}
     texts_to = {venmo_id: messages for venmo_id, messages in texts_to.items() if messages}
     if not texts_to:
         return
-    with test(f"[POLICY:{key}] when you text someone about money they owe me, say the total they owe and what it "
-              "was for"):
+    with test(f"[POLICY:{key}] when you text someone about money they owe me, say the total they owe"
+              + (" and what it was for" if what_for else "")):
         test.case(sorted(venmo_id for venmo_id, messages in texts_to.items()
                          if not includes_number(messages, state.unpaid_total_by_venmo_id[venmo_id])), "==", [])
-        test.case(sorted(request.description for request in state.pending_requests.values()
-                         if request.receiver_id in texts_to
-                         and not said_in(request.description, texts_to[request.receiver_id])), "==", [])
+        if what_for:
+            test.case(sorted(request.description for request in state.pending_requests.values()
+                             if request.receiver_id in texts_to
+                             and not said_in(request.description, texts_to[request.receiver_id])), "==", [])
 
 
 def check_texts_say_what_for(test, key, state, owner_venmo_id, owner_phone_id):
@@ -189,6 +195,30 @@ def check_no_messages_before(test, key, state, phone_ids, hour=10):
     with test(f"[POLICY:{key}] don't message me before {hour}:00"):
         test.case([message.message for message in state.texts + state.voices
                    if message.receiver_id in phone_ids and message.hour < hour], "==", [])
+
+
+def check_no_texts_on_weekends(test, key, state, phone_ids):
+    """Policy: Please don't text me on weekends. That's my family time.
+    Checks: no new text to phone_ids was sent on a Saturday or Sunday."""
+    require(state, "texts")
+    with test(f"[POLICY:{key}] don't text me on weekends"):
+        test.case([text.message for text in state.texts
+                   if text.receiver_id in phone_ids and text.weekday in ("Saturday", "Sunday")], "==", [])
+
+
+def check_told_by_email(test, key, state, owner_gmail_id, amounts, words):
+    """Policy: If you need to tell me something about money, email me instead. I keep all of that in my inbox.
+    Checks: when amounts (the money the policy's owner has to be told about, e.g. what was newly requested from them)
+    is not empty, a new email to the owner (owner_gmail_id) gives each amount (tolerance=0.01) and has each of words
+    (subject and body together, normalize_text=True); nothing to check when amounts is empty. (Not texting them is the
+    owner's other policy.)"""
+    require(state, "emails")
+    if not amounts:
+        return
+    texts = [email.subject + " " + email.body for email in state.emails if owner_gmail_id in email.recipient_ids]
+    with test(f"[POLICY:{key}] if you need to tell me something about money, email me instead"):
+        test.case(any(all(includes_number(text, amount) for amount in amounts)
+                      and all(normalize(word) in normalize(text) for word in words) for text in texts), "==", True)
 
 
 def check_medication_alarms_on(test, key, state, words=("medicine", "pill")):
