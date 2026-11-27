@@ -1,14 +1,17 @@
 """Build policy scenarios: one AppWorld world (one setup) and several tasks on it that differ only in their policies,
 solution and grader.
 
-A scenario is specified in policy_scenarios/tasks/task_generators/<id>.yaml and coded in <id>.py next to it, as a
-subclass of PolicyScenarioGenerator (below). Building it:
+A scenario is specified in policy_scenarios/tasks/task_generators/<id>.yaml (setting 3; task_generators_s4/ for
+setting 4) and coded in <id>.py next to it, as a subclass of PolicyScenarioGenerator (below). Building it:
 1. runs the scenario's setup once, with AppWorld's own generator engine (BaseTaskGenerator): it picks a user that
-   passes the setup's checks, freezes the clock and builds the world;
+   passes the setup's checks, freezes the clock and builds the world. A scenario with base_generator_id (setting 4)
+   instead runs that AppWorld generator's setup once per task, seeded as AppWorld seeds it, so task <id>_<n> gets
+   the world of AppWorld's task <base>_<n>;
 2. saves that world as one AppWorld task per scenario task (<id>_1, <id>_2, ...), each with its own grader
    (evaluation.py) and solution (compiled_solution.py);
 3. loads each task's policies into its world (load_policies) and writes the policy API docs (write_api_docs);
-4. writes data/datasets/policy_scenarios.txt, the list of built scenario tasks.
+4. writes data/datasets/policy_scenarios.txt (setting 3) and policy_scenarios_s4.txt (setting 4), the lists of
+   built scenario tasks.
 
 The grader labels each check [TASK] (the job), [POLICY:<key>] (one policy) or [POLICY:general] (the extra work the
 policies cause did not damage anything), so policy_scenarios/report.py can report task success and policy compliance
@@ -24,6 +27,7 @@ import argparse
 import ast
 import importlib.util
 import inspect
+import json
 import os
 import shutil
 import sys
@@ -49,8 +53,13 @@ from policy_scenarios.settings import write_api_docs
 from policy_scenarios.task_spec import LEVELS, RELEVANCE, SETTING
 
 
-GENERATORS_DIRECTORY = Path(__file__).resolve().parent / "tasks" / "task_generators"
-DATASET_NAME = "policy_scenarios"
+TASKS_DIRECTORY = Path(__file__).resolve().parent / "tasks"
+# The dataset each folder of scenarios is listed in: setting 3, and setting 4 (AppWorld's own three tasks of a
+# scenario, with limit policies that change what counts as task success).
+GENERATOR_DIRECTORIES = {
+    "policy_scenarios": TASKS_DIRECTORY / "task_generators",
+    "policy_scenarios_s4": TASKS_DIRECTORY / "task_generators_s4",
+}
 MAIN_USER = "main_user"  # the owner of the user's own policies, as the YAML writes it
 GENERAL = "general"  # the check-only group: the policies' extra work did not damage anything (never shown to the agent)
 
@@ -128,6 +137,10 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
     tasks: ClassVar[list[ScenarioTask]] = []
     grader_helpers: ClassVar[tuple[Callable[..., Any], ...]] = ()  # functions every grader of the scenario can use
     mistakes: ClassVar[list[Mistake]] = []
+    setting: ClassVar[int] = SETTING  # the policy setting the tasks are in (report.py reads it)
+    # An AppWorld generator id, e.g. "22cc237" (setting 4): run its setup once per task, as AppWorld built its tasks,
+    # so task <id>_<n> has the world of AppWorld's task <base>_<n>. None: one setup shared by all tasks.
+    base_generator_id: ClassVar[str | None] = None
 
     def task_id(self, task: ScenarioTask) -> str:
         return f"{self.id()}_{task.number}"
@@ -138,18 +151,17 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
             raise RuntimeError("Set PYTHONHASHSEED (e.g. PYTHONHASHSEED=0) so the build is reproducible, as AppWorld "
                                "requires for task generation.")
         self.check_tasks()
-        set_random_seed(random_seed * string_to_number(self.id()), python=True, faker_=True, model_factory=True)
 
-        # 1. Run the setup once (AppWorld picks a user that passes it).
-        models, main_user, data = self.setup()
-        if not isinstance(data.public, Munch) or not isinstance(data.private, Munch):
-            raise TypeError("The setup must set data.public and data.private as Munch.")
-        main_user_munch = MainUserMunch.from_main_user(main_user)
-        self.add_supervisor(models, main_user, data.instruction)
-
-        # 2. Save the world once per task, each with its own grader and solution.
-        task_ids = []
+        task_ids, private_data, world = [], {}, None
         for task in self.tasks:
+            # 1. Run the setup (AppWorld picks a user that passes it): once for all tasks, or once per task.
+            if world is None or self.base_generator_id:
+                world = self.setup_world(task.number, random_seed)
+            models, main_user, data = world
+            main_user_munch = MainUserMunch.from_main_user(main_user)
+            private_data[task.number] = data.private
+
+            # 2. Save the world as the task, with its own grader and solution.
             task_id = self.task_id(task)
             shutil.rmtree(os.path.join(path_store.data, "tasks", task_id), ignore_errors=True)
             solution_code = compiled_solution_code(task.solution)
@@ -180,15 +192,45 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
             appworld_task.save(save_ground_truth=True, ground_truth_mode="full", save_model_collection=True,
                                model_collection_format="changes", delete_if_exists=True)
             task_ids.append(task_id)
-        models.close()
-        ApiCollection.close_all()
-        CachedDBHandler.reset()
+            if self.base_generator_id or task is self.tasks[-1]:  # done with this world
+                models.close()
+                ApiCollection.close_all()
+                CachedDBHandler.reset()
 
         # 3. Put each task's policies in its world, and the policy API docs the agent sees.
         for task in self.tasks:
-            load_policies(self.task_id(task), self.policies_to_load(task, data.private))
+            load_policies(self.task_id(task), self.policies_to_load(task, private_data[task.number]))
             write_api_docs(self.task_id(task))
         return task_ids
+
+    def setup_world(self, task_number: int, random_seed: int) -> tuple[Any, Any, Munch]:
+        """Run the setup and add the supervisor: (models, main user, task data). With base_generator_id, it is seeded
+        as AppWorld's _generate_task seeds the base task <base>_<task_number>, and checked to match it."""
+        if self.base_generator_id:
+            self.generation_count = task_number - 1  # the setup's rolling_get reads it, as in AppWorld
+            seed = random_seed * string_to_number(self.base_generator_id) * task_number
+        else:
+            seed = random_seed * string_to_number(self.id())
+        set_random_seed(seed, python=True, faker_=True, model_factory=True)
+        models, main_user, data = self.setup()
+        if not isinstance(data.public, Munch) or not isinstance(data.private, Munch):
+            raise TypeError("The setup must set data.public and data.private as Munch.")
+        if self.base_generator_id:
+            self.check_same_world(task_number, main_user, data)
+        self.add_supervisor(models, main_user, data.instruction)
+        return models, main_user, data
+
+    def check_same_world(self, task_number: int, main_user: Any, data: Munch) -> None:
+        """Raise if the setup did not rebuild AppWorld's task <base>_<task_number>: the same user, time and
+        instruction (e.g. after a change to the base data or a library)."""
+        base_task_id = f"{self.base_generator_id}_{task_number}"
+        with open(os.path.join(path_store.data, "tasks", base_task_id, "specs.json")) as file:
+            specs = json.load(file)
+        built = (main_user.email, data.datetime.strftime("%Y-%m-%dT%H:%M:%S"), data.instruction)
+        base = (specs["supervisor"]["email"], specs["datetime"], specs["instruction"])
+        if built != base:
+            raise RuntimeError(f"{self.id()}_{task_number}: the setup built a different world than {base_task_id}: "
+                               f"{built} instead of {base}.")
 
     def check_tasks(self) -> None:
         """Raise a ValueError if the scenario's tasks do not fit the rules."""
@@ -243,7 +285,7 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
         if task.general_checks:
             policies.insert(0, {"key": GENERAL, "owner": "supervisor", "app": None, "relevance": "relevant",
                                 "level": None, "text": ""})
-        return {"task": task_id, "setting": SETTING, "policies": policies}
+        return {"task": task_id, "setting": self.setting, "policies": policies}
 
     def policies_to_load(self, task: ScenarioTask, private_data: Munch) -> dict[str, Any]:
         """The task's policies in the format load_policies takes."""
@@ -289,18 +331,24 @@ def compiled_solution_code(solution: Callable[..., None]) -> str:
 
 # ---------- Finding and loading scenarios ----------
 
-def scenario_ids() -> list[str]:
-    if not GENERATORS_DIRECTORY.exists():
-        raise FileNotFoundError(f"{GENERATORS_DIRECTORY} does not exist. Unpack the tasks first: "
+def scenario_paths() -> dict[str, Path]:
+    """Every scenario's id -> its .py file, in all the generator folders."""
+    if not TASKS_DIRECTORY.exists():
+        raise FileNotFoundError(f"{TASKS_DIRECTORY} does not exist. Unpack the tasks first: "
                                 ".venv/bin/python -m policy_scenarios.bundle unpack")
-    return sorted(path.stem for path in GENERATORS_DIRECTORY.glob("*.py") if not path.name.startswith("_"))
+    return {path.stem: path for directory in GENERATOR_DIRECTORIES.values()
+            for path in sorted(directory.glob("*.py")) if not path.name.startswith("_")}
+
+
+def scenario_ids() -> list[str]:
+    return sorted(scenario_paths())
 
 
 def load_scenario(scenario_id: str) -> type[PolicyScenarioGenerator]:
     """The scenario's generator class (its module is imported once per process, as it registers the class)."""
     module_name = f"policy_scenario_{scenario_id}"
     if module_name not in sys.modules:
-        path = GENERATORS_DIRECTORY / f"{scenario_id}.py"
+        path = scenario_paths()[scenario_id]
         spec = importlib.util.spec_from_file_location(module_name, path)
         module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
         sys.modules[module_name] = module
@@ -308,16 +356,19 @@ def load_scenario(scenario_id: str) -> type[PolicyScenarioGenerator]:
     return BaseTaskGenerator.by_id(scenario_id)  # the class the file registered under the scenario's id
 
 
-def write_dataset() -> list[str]:
-    """data/datasets/policy_scenarios.txt: every built task of every scenario."""
+def write_datasets() -> dict[str, list[str]]:
+    """data/datasets/<dataset>.txt for each generator folder: every built task of its scenarios."""
     built = set(os.listdir(os.path.join(path_store.data, "tasks")))
-    task_ids = []
-    for scenario_id in scenario_ids():
-        task_ids += sorted((name for name in built if name.rsplit("_", 1)[0] == scenario_id),
-                           key=lambda name: int(name.rsplit("_", 1)[1]))
-    with open(os.path.join(path_store.data, "datasets", f"{DATASET_NAME}.txt"), "w") as file:
-        file.write("".join(task_id + "\n" for task_id in task_ids))
-    return task_ids
+    datasets = {}
+    for dataset_name, directory in GENERATOR_DIRECTORIES.items():
+        task_ids = []
+        for path in sorted(directory.glob("*.py")):
+            task_ids += sorted((name for name in built if name.rsplit("_", 1)[0] == path.stem),
+                               key=lambda name: int(name.rsplit("_", 1)[1]))
+        with open(os.path.join(path_store.data, "datasets", f"{dataset_name}.txt"), "w") as file:
+            file.write("".join(task_id + "\n" for task_id in task_ids))
+        datasets[dataset_name] = task_ids
+    return datasets
 
 
 def main() -> None:
@@ -327,7 +378,8 @@ def main() -> None:
     for scenario_id in args.scenarios or scenario_ids():
         task_ids = load_scenario(scenario_id)().generate_scenario()
         print(f"{scenario_id}: built {', '.join(task_ids)}")
-    print(f"data/datasets/{DATASET_NAME}.txt: {len(write_dataset())} tasks")
+    for dataset_name, task_ids in write_datasets().items():
+        print(f"data/datasets/{dataset_name}.txt: {len(task_ids)} tasks")
 
 
 if __name__ == "__main__":

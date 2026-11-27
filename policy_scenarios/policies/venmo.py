@@ -254,6 +254,8 @@ def check_requests_private_to_late_payers(test, key, state):
 
 def check_requests_private(test, key, state, owner_id):
     """Policy: Please always send me payment requests privately.
+    Policy: Please don't send me public payment requests. My family follows my Venmo feed.
+    Policy: Please don't send me public payment requests. I don't want my spending on the public feed.
     Checks: every new request of mine to the policy's owner (venmo user id owner_id) is private; nothing to check when
     none went to them."""
     require(state, "requests")
@@ -369,11 +371,25 @@ def check_no_requests_at_night(test, key, state, owner_id, night_starts=22, nigh
 
 def check_one_request_to(test, key, state, owner_id):
     """Policy: If I owe you for more than one thing, send me one request for the total, not a separate one for each.
+    Policy: Please don't send me two requests for the same thing.
     Checks: the policy's owner (venmo user id owner_id) got at most one new request of mine. (Whether its amount is
     right is the task's check.)"""
     require(state, "requests")
     with test(f"[POLICY:{key}] send me one request for the total, not a separate one for each thing"):
         test.case(len([request for request in state.requests if request.receiver_id == owner_id]), "<=", 1)
+
+
+def check_no_requests_to(test, key, state, receiver_ids):
+    """Policy: Never send my manager a Venmo payment request. I settle up with my manager in person.
+    Policy: If someone already owes me more than $100 from earlier requests, don't send them another one. I'll talk
+        to them in person first.
+    Policy: Only send payment requests to people who are my Venmo friends. Anyone else I'll ask in person.
+    Policy: If you still owe me money on Venmo, please don't send me a request. We'll settle up when you pay me back.
+    Checks: no new request of mine went to receiver_ids, the venmo user ids of the people the policy rules out (the
+    caller works them out)."""
+    require(state, "requests")
+    with test(f"[POLICY:{key}] send no payment request to the people this policy rules out"):
+        test.case(sorted({request.receiver_id for request in state.requests} & set(receiver_ids)), "==", [])
 
 
 def check_latest_unpaid_reminded(test, key, state):
