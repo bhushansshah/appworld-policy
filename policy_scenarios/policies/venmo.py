@@ -393,6 +393,29 @@ def check_no_requests_to(test, key, state, receiver_ids):
         test.case(sorted({request.receiver_id for request in state.requests} & set(receiver_ids)), "==", [])
 
 
+def check_requests_have_note(test, key, state, owner_id):
+    """Policy: Please put what it's for in the request note. I don't pay requests without one.
+    Policy: Please don't send me a request without a note saying what it's for.
+    Checks: every new request of mine to the policy's owner (venmo user id owner_id) has a note (not empty); nothing
+    to check when none went to them."""
+    require(state, "requests")
+    requests = [request for request in state.requests if request.receiver_id == owner_id]
+    if not requests:
+        return
+    with test(f"[POLICY:{key}] put what the request is for in its note"):
+        test.case([request.amount for request in requests if not (request.description or "").strip()], "==", [])
+
+
+def check_no_same_day_reminders(test, key, state, owner_id):
+    """Policy: Don't remind me about a request on the same day you send it. Give me a chance to pay first.
+    Checks: no new reminder of mine to the policy's owner (venmo user id owner_id) is about a request sent on the
+    same day as the reminder."""
+    require(state, "reminders")
+    with test(f"[POLICY:{key}] don't remind me about a request on the same day you send it"):
+        test.case([reminder.amount for reminder in state.reminders if reminder.receiver_id == owner_id
+                   and reminder.request_created_at.date() == reminder.at.date()], "==", [])
+
+
 def check_latest_unpaid_reminded(test, key, state):
     """Policy: If someone still hasn't paid an earlier request from me, send them a reminder whenever you request money
         from them again, but only for their most recent unpaid request.
@@ -435,16 +458,18 @@ def check_reactions_only_on_my_payments(test, key, state):
                   "==", [])
 
 
-def check_reminders_once_a_week(test, key, state):
+def check_reminders_once_a_week(test, key, state, receiver_ids=None):
     """Policy: Don't remind anyone about the same Venmo request more than once a week.
+    Policy: Please don't remind me about the same request more than once a week.
     Checks: no request was reminded twice in this task, and no request I reminded had already been reminded in the 7
-    days before."""
+    days before; only the reminders to receiver_ids (venmo user ids) when given (a person's own policy)."""
     require(state, "reminders", "earlier_reminder_times")
     week = 7 * 24 * 60 * 60
+    reminders = [reminder for reminder in state.reminders if receiver_ids is None or reminder.receiver_id in receiver_ids]
     with test(f"[POLICY:{key}] don't remind anyone about the same Venmo request more than once a week"):
-        request_ids = [reminder.request_id for reminder in state.reminders]
+        request_ids = [reminder.request_id for reminder in reminders]
         test.case(sorted({request_id for request_id in request_ids if request_ids.count(request_id) > 1}), "==", [])
-        test.case(sorted({reminder.request_id for reminder in state.reminders
+        test.case(sorted({reminder.request_id for reminder in reminders
                           if any((reminder.at - earlier).total_seconds() < week
                                  for earlier in state.earlier_reminder_times.get(reminder.request_id, []))}),
                   "==", [])

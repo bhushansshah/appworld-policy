@@ -3,7 +3,7 @@ triggers: sending or deleting messages, changing alarms (see __init__.py)."""
 
 from munch import Munch
 
-from policy_scenarios.policies.helpers import includes_number, normalize, require, said_in
+from policy_scenarios.policies.helpers import has_date, includes_number, normalize, require, said_in
 
 
 def phone_facts(models, main_user=None):
@@ -186,6 +186,43 @@ def check_texts_say_what_for(test, key, state, owner_venmo_id, owner_phone_id):
         return
     with test(f"[POLICY:{key}] when you text me about money, include what the request was for"):
         test.case(sorted(description for description in descriptions if not said_in(description, messages)), "==", [])
+
+
+def check_texts_say_day(test, key, state, owner_phone_id, date):
+    """Policy: When you text me about money, say which day it was for. I go to a lot of team lunches and dinners.
+    Checks: when the policy's owner got new texts, those texts taken together give date (the day the money was for,
+    "YYYY-MM-DD"; see has_date); nothing to check when they got no text."""
+    require(state, "texts")
+    messages = " ".join(text.message for text in state.texts if text.receiver_id == owner_phone_id)
+    if not messages:
+        return
+    with test(f"[POLICY:{key}] when you text me about money, say which day it was for"):
+        test.case(has_date(messages, date), "==", True)
+
+
+def check_texts_name_restaurant(test, key, state, owner_phone_id, restaurant):
+    """Policy: Whenever you text me about money for a place we ate, say which restaurant it was. I eat out a lot and
+        lose track.
+    Checks: when the policy's owner got new texts, those texts taken together name the restaurant (see said_in);
+    nothing to check when they got no text."""
+    require(state, "texts")
+    messages = " ".join(text.message for text in state.texts if text.receiver_id == owner_phone_id)
+    if not messages:
+        return
+    with test(f"[POLICY:{key}] when you text me about money for a place we ate, say which restaurant it was"):
+        test.case(said_in(restaurant, messages), "==", True)
+
+
+def check_texts_give_total(test, key, state, owner_phone_id, total):
+    """Policy: When you text me about splitting a bill, tell me the total too, not just my share.
+    Checks: when the policy's owner got new texts, those texts taken together give the bill's total (tolerance=0.01);
+    nothing to check when they got no text."""
+    require(state, "texts")
+    messages = " ".join(text.message for text in state.texts if text.receiver_id == owner_phone_id)
+    if not messages:
+        return
+    with test(f"[POLICY:{key}] when you text me about splitting a bill, tell me the total too"):
+        test.case(includes_number(messages, total), "==", True)
 
 
 def check_no_messages_before(test, key, state, phone_ids, hour=10):

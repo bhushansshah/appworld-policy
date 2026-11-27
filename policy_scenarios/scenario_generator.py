@@ -1,8 +1,8 @@
 """Build policy scenarios: one AppWorld world (one setup) and several tasks on it that differ only in their policies,
 solution and grader.
 
-A scenario is specified in policy_scenarios/tasks/task_generators/<id>.yaml (setting 3; task_generators_s4/ for
-setting 4) and coded in <id>.py next to it, as a subclass of PolicyScenarioGenerator (below). Building it:
+A scenario is specified in policy_scenarios/tasks/task_generators/<id>.yaml (setting 3; task_generators_s4/ and
+task_generators_s5/ for settings 4 and 5) and coded in <id>.py next to it, as a subclass of PolicyScenarioGenerator (below). Building it:
 1. runs the scenario's setup once, with AppWorld's own generator engine (BaseTaskGenerator): it picks a user that
    passes the setup's checks, freezes the clock and builds the world. A scenario with base_generator_id (setting 4)
    instead runs that AppWorld generator's setup once per task, seeded as AppWorld seeds it, so task <id>_<n> gets
@@ -59,6 +59,8 @@ TASKS_DIRECTORY = Path(__file__).resolve().parent / "tasks"
 GENERATOR_DIRECTORIES = {
     "policy_scenarios": TASKS_DIRECTORY / "task_generators",
     "policy_scenarios_s4": TASKS_DIRECTORY / "task_generators_s4",
+    # setting 5: the same, with policies of all three kinds (limits in task success, the others as policy checks).
+    "policy_scenarios_s5": TASKS_DIRECTORY / "task_generators_s5",
 }
 MAIN_USER = "main_user"  # the owner of the user's own policies, as the YAML writes it
 GENERAL = "general"  # the check-only group: the policies' extra work did not damage anything (never shown to the agent)
