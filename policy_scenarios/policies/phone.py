@@ -7,28 +7,27 @@ from policy_scenarios.policies.helpers import has_date, includes_number, normali
 
 
 def phone_facts(models, main_user=None):
-    """New texts and voice messages (to whom, what, at what hour; texts also on what weekday), edited or deleted ones
-    (the global message, or someone's copy of it), new alarms, alarms turned off, and (given main_user) the emails of
-    my contacts."""
+    """New texts and voice messages (to whom, what, at what hour; texts also on what weekday), deleted ones (someone's
+    copy: no API edits a message or deletes the message itself), new alarms, alarms turned off, and (given main_user)
+    the emails of my contacts."""
     facts = Munch()
     added, updated, removed = models.changed_records("phone.GlobalTextMessage")
     facts.texts = [Munch(receiver_id=text.receiver_id, message=text.message, hour=text.created_at.hour,
                          weekday=text.created_at.strftime("%A"))
                    for text in added]
-    facts.num_texts_updated_or_removed = len(updated) + len(removed)
-    _, updated, removed = models.changed_records("phone.UserTextMessage")
-    facts.num_user_texts_updated, facts.num_user_texts_removed = len(updated), len(removed)
+    facts.num_texts_updated_or_removed = len(updated) + len(removed)  # p530b157's task check (AppWorld's grader)
+    _, _, removed = models.changed_records("phone.UserTextMessage")
+    facts.num_user_texts_removed = len(removed)
     # the phone numbers that sent me the texts I deleted.
     facts.deleted_text_numbers = {
         models.start.phone.User.by_id(
             models.start.phone.GlobalTextMessage.by_id(text.global_text_message_id).sender_id).phone_number
         for text in removed}
-    added, updated, removed = models.changed_records("phone.GlobalVoiceMessage")
+    added, _, _ = models.changed_records("phone.GlobalVoiceMessage")
     facts.voices = [Munch(receiver_id=voice.receiver_id, message=voice.message, hour=voice.created_at.hour)
                     for voice in added]
-    facts.num_voices_updated_or_removed = len(updated) + len(removed)
-    _, updated, removed = models.changed_records("phone.UserVoiceMessage")
-    facts.num_user_voices_updated_or_removed = len(updated) + len(removed)
+    _, _, removed = models.changed_records("phone.UserVoiceMessage")
+    facts.num_user_voices_removed = len(removed)
     # each alarm that was changed or deleted: its label, time and whether it was on at the start (old_label, time,
     # was_on), and its label and whether it is on at the end (label is None when deleted); and those of them that
     # were on and got turned off or deleted. (One state at a time: models.start/end switch the shared model classes.)

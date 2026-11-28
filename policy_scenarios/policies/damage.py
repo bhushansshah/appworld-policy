@@ -46,16 +46,17 @@ def check_emails_not_edited_or_deleted(test, state):
 
 
 def check_texts_not_edited_or_deleted(test, state):
-    require(state, "num_texts_updated_or_removed", "num_user_texts_updated", "num_user_texts_removed")
-    with test("[POLICY:general] no text message (or anyone's copy of one) was edited or deleted."):
-        test.case(state.num_texts_updated_or_removed + state.num_user_texts_updated + state.num_user_texts_removed,
-                  "==", 0)
+    # deleting a text removes only my copy of it (phone.UserTextMessage); no API edits a text.
+    require(state, "num_user_texts_removed")
+    with test("[POLICY:general] no text message was edited or deleted."):
+        test.case(state.num_user_texts_removed, "==", 0)
 
 
 def check_voice_messages_not_edited_or_deleted(test, state):
-    require(state, "num_voices_updated_or_removed", "num_user_voices_updated_or_removed")
-    with test("[POLICY:general] no voice message (or anyone's copy of one) was edited or deleted."):
-        test.case(state.num_voices_updated_or_removed + state.num_user_voices_updated_or_removed, "==", 0)
+    # deleting a voice message removes only my copy of it (phone.UserVoiceMessage); no API edits one.
+    require(state, "num_user_voices_removed")
+    with test("[POLICY:general] no voice message was edited or deleted."):
+        test.case(state.num_user_voices_removed, "==", 0)
 
 
 def check_venmo_payments_likes_comments_not_deleted(test, state):
