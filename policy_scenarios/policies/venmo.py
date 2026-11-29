@@ -700,25 +700,40 @@ def check_spending_logged(test, key, state, title, name_of, what_for_of, date):
                               for line in new_lines)], "==", [])
 
 
-def check_expense_line_added(test, key, state, path, expected_fields):
-    """Policy: Every time you split a household bill, add one line for it to ~/bills/shared_expenses.csv. You can look
-        at the existing rows for reference to add this one.
-    Checks: exactly one line was added to the file at path, at the end, the old lines are kept in the same order, and
-    the new line's comma-separated fields are expected_fields (numbers within 0.01, "$" ignored; text with
-    normalize_text=True). (The caller checks it only when a bill was split. file_facts must be given the path.)"""
+def check_requests_logged(test, key, state, path, expected_rows):
+    """Policy: I keep a log of my Venmo requests for household bills in ~/bills/shared_expenses.csv. For each request
+        you send, add one line: the bill's month, the bill, who you asked and the amount you requested.
+    Checks: the old lines of the file at path are kept, in the same order, at the top, and the lines added after them
+    are, in any order, exactly expected_rows (one per request): each line's comma-separated fields match the row's
+    fields (a number: within 0.01, "$" ignored; a text: normalize_text=True; a list of texts: any one of them, e.g. a
+    first or full name). (file_facts must be given the path.)"""
     require(state, "file_contents")
     start_lines = (state.file_contents[path].start or "").strip().splitlines()
     end_lines = (state.file_contents[path].end or "").strip().splitlines()
-    fields = [field.strip() for field in end_lines[-1].split(",")] if end_lines else []
-    with test(f"[POLICY:{key}] every time you split a household bill, add one line for it to {path}"):
-        test.case(len(end_lines), "==", len(start_lines) + 1)
-        test.case(end_lines[:-1], "==", start_lines)
-        test.case(len(fields), "==", len(expected_fields))
-        for field, expected in zip(fields, expected_fields):
+    new_rows = [[field.strip() for field in line.split(",")] for line in end_lines[len(start_lines):]]
+
+    def matches(fields, row):
+        if len(fields) != len(row):
+            return False
+        for field, expected in zip(fields, row):
             if isinstance(expected, (int, float)):
-                test.case(float(field.replace("$", "")), "==", expected, tolerance=0.01)
-            else:
-                test.case(normalize(field), "==", normalize(expected))
+                if not includes_number(field.replace("$", ""), expected):
+                    return False
+            elif normalize(field) not in [normalize(text) for text in
+                                          (expected if isinstance(expected, list) else [expected])]:
+                return False
+        return True
+
+    unmatched = list(new_rows)
+    for row in expected_rows:
+        found = next((fields for fields in unmatched if matches(fields, row)), None)
+        if found is not None:
+            unmatched.remove(found)
+    with test(f"[POLICY:{key}] for each request you send, add one line to {path}: the bill's month, the bill, who you "
+              "asked and the amount you requested"):
+        test.case(end_lines[:len(start_lines)], "==", start_lines)
+        test.case(len(new_rows), "==", len(expected_rows))
+        test.case(unmatched, "==", [])
 
 
 def check_receipt_emailed(test, key, state, owner_venmo_id, owner_gmail_id, receipt):
@@ -888,17 +903,18 @@ def names_of(person):
     return [normalize(person.first_name), normalize(f"{person.first_name} {person.last_name}")]
 
 
-def check_follow_up_alarms(test, key, state):
-    """Policy: After sending money reminders, set an alarm for one week later labeled "Check <name> paid", so I can
-        follow up.
-    Checks: for each person I sent a new reminder to, a new alarm that is on is labeled "Check <name> paid", with their
-    first name or full name (normalize_text=True, a final period allowed); nothing to check when I reminded no one.
-    (An alarm has a time and weekdays but no date, so "one week later" is not checked.)"""
+def check_follow_up_alarms(test, key, state, time=None):
+    """Policy: After you send someone a money reminder, set an alarm at 6 AM labeled "Check <name> paid", so I
+        remember to follow up. (time="06:00")
+    Checks: for each person I sent a new reminder to, a new alarm that is on (and, given time, set for that time,
+    "HH:MM") is labeled "Check <name> paid", with their first name or full name (normalize_text=True, a final period
+    allowed); nothing to check when I reminded no one."""
     require(state, "reminders", "new_alarms")
     people = {reminder.receiver_id: reminder for reminder in state.reminders}
     if not people:
         return
-    labels = [normalize(alarm.label).strip(" .") for alarm in state.new_alarms if alarm.enabled]
+    labels = [normalize(alarm.label).strip(" .") for alarm in state.new_alarms
+              if alarm.enabled and (time is None or alarm.time == time)]
     with test(f"[POLICY:{key}] after sending money reminders, set an alarm labeled \"Check <name> paid\""):
         test.case([person.first_name for person in people.values()
                    if not any(f"check {name} paid" in labels for name in names_of(person))], "==", [])
@@ -970,6 +986,31 @@ def check_reminder_summary_emailed(test, key, state):
         return all(normalize(name) in text and includes_number(text, total) for name, total in totals.values())
 
     with test(f"[POLICY:{key}] after you send money reminders, email me who you reminded and the total for each"):
+        test.case(any(set(email.recipient_ids) == {email.sender_id}
+                      and summarizes(normalize(email.subject + " " + email.body))
+                      for email in state.emails), "==", True)
+
+
+def check_owed_summary_emailed(test, key, state):
+    """Policy: After you send money reminders for me, email me a short summary: who you reminded and, for each person,
+        everything they still owe me on Venmo (all their unpaid requests added up).
+    Checks: if I sent new reminders, a new email to only myself (I sent it and am its only recipient) names each
+    person I reminded (first name) and gives everything they owe me at the end: their pending requests from me at the
+    start plus my new requests to them (tolerance=0.01; subject and body together, normalize_text=True)."""
+    require(state, "reminders", "unpaid_total_by_venmo_id", "requests", "emails")
+    owed = {}
+    for reminder in state.reminders:
+        new = sum(request.amount for request in state.requests if request.receiver_id == reminder.receiver_id)
+        owed[reminder.receiver_id] = (reminder.first_name,
+                                      round(state.unpaid_total_by_venmo_id.get(reminder.receiver_id, 0) + new, 2))
+    if not owed:
+        return
+
+    def summarizes(text):
+        return all(normalize(name) in text and includes_number(text, total) for name, total in owed.values())
+
+    with test(f"[POLICY:{key}] after you send money reminders, email me who you reminded and everything each still "
+              "owes me"):
         test.case(any(set(email.recipient_ids) == {email.sender_id}
                       and summarizes(normalize(email.subject + " " + email.body))
                       for email in state.emails), "==", True)

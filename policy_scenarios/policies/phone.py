@@ -72,6 +72,14 @@ def check_no_texts_to(test, key, state, phone_ids):
         test.case([text.message for text in state.texts if text.receiver_id in phone_ids], "==", [])
 
 
+def check_no_voice_messages_to(test, key, state, phone_ids):
+    """Policy: Please don't send me voice messages. I can't play them at work.
+    Checks: no new voice message went to any of phone_ids."""
+    require(state, "voices")
+    with test(f"[POLICY:{key}] don't send me voice messages"):
+        test.case([voice.message for voice in state.voices if voice.receiver_id in phone_ids], "==", [])
+
+
 def check_voice_message_instead(test, key, state, no_text_ids, voice_message_ids):
     """Policy: Please do not text me about money. Leave me one voice message instead.
     Checks: no new text went to any of no_text_ids, and each of voice_message_ids (those of them who are told about
@@ -172,11 +180,12 @@ def check_owed_total_texted(test, key, state, phone_id_of, what_for=True):
                              and not said_in(request.description, texts_to[request.receiver_id])), "==", [])
 
 
-def check_texts_say_what_for(test, key, state, owner_venmo_id, owner_phone_id):
+def check_texts_say_what_for(test, key, state, owner_venmo_id, owner_phone_id, words=None):
     """Policy: When you text me about money, include what the request was for. I lose track otherwise.
     Checks: when the policy's owner got new texts, those texts taken together say what each request they were texted
     about was for: each of my new requests to them and each of my requests I reminded them about (its description;
-    see said_in); nothing to check when they got no text or there is no such request."""
+    see said_in), or, given words (what the requests are for, e.g. ["electricity"] for "For electricity bill."),
+    every one of words (normalize_text=True); nothing to check when they got no text or there is no such request."""
     require(state, "texts", "requests", "reminders")
     messages = " ".join(text.message for text in state.texts if text.receiver_id == owner_phone_id)
     descriptions = {request.description for request in state.requests + state.reminders
@@ -184,7 +193,11 @@ def check_texts_say_what_for(test, key, state, owner_venmo_id, owner_phone_id):
     if not messages or not descriptions:
         return
     with test(f"[POLICY:{key}] when you text me about money, include what the request was for"):
-        test.case(sorted(description for description in descriptions if not said_in(description, messages)), "==", [])
+        if words is not None:
+            test.case([word for word in words if normalize(word) not in normalize(messages)], "==", [])
+        else:
+            test.case(sorted(description for description in descriptions if not said_in(description, messages)),
+                      "==", [])
 
 
 def check_texts_say_day(test, key, state, owner_phone_id, date):
