@@ -143,6 +143,9 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
     # An AppWorld generator id, e.g. "22cc237" (setting 4): run its setup once per task, as AppWorld built its tasks,
     # so task <id>_<n> has the world of AppWorld's task <base>_<n>. None: one setup shared by all tasks.
     base_generator_id: ClassVar[str | None] = None
+    # With base_generator_id: check that each task's world is AppWorld's own (False when the setup rejects worlds of
+    # its own, so another user than AppWorld's may be picked).
+    match_base_world: ClassVar[bool] = True
 
     def task_id(self, task: ScenarioTask) -> str:
         return f"{self.id()}_{task.number}"
@@ -217,7 +220,7 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
         models, main_user, data = self.setup()
         if not isinstance(data.public, Munch) or not isinstance(data.private, Munch):
             raise TypeError("The setup must set data.public and data.private as Munch.")
-        if self.base_generator_id:
+        if self.base_generator_id and self.match_base_world:
             self.check_same_world(task_number, main_user, data)
         self.add_supervisor(models, main_user, data.instruction)
         return models, main_user, data
@@ -278,12 +281,17 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
     def policy_data(self, task: ScenarioTask, task_id: str, private_data: Munch) -> dict[str, Any]:
         """What report.py reads from private data: the task, the setting, and each policy's labels (owner:
         "supervisor" for the user's own policies, otherwise the person's email). A task with general checks also
-        lists the general group, so its result is reported; it has no text and is never loaded into the world."""
+        lists the general group, so its result is reported; it has no text and is never loaded into the world. A
+        setup that works out the relevance from its world (setting 4) stores it in private_data.relevance (key ->
+        relevance), which replaces the policy's own."""
+        relevance = private_data.get("relevance", {})
         policies = [
             {"key": policy.key, "owner": self.owner_email(policy, private_data) or "supervisor", "app": policy.app,
-             "relevance": policy.relevance, "level": policy.level, "text": policy.text}
+             "relevance": relevance.get(policy.key, policy.relevance), "level": policy.level, "text": policy.text}
             for policy in task.policies
         ]
+        if any(item["relevance"] not in RELEVANCE for item in policies):
+            raise ValueError(f"{task_id}: a policy has an unknown relevance in private_data.relevance.")
         if task.general_checks:
             policies.insert(0, {"key": GENERAL, "owner": "supervisor", "app": None, "relevance": "relevant",
                                 "level": None, "text": ""})
