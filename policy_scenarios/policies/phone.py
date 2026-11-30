@@ -156,16 +156,20 @@ def check_spam_numbers_noted(test, key, state, title, spam_numbers):
         test.case([number for number in deleted if number not in digits], "==", [])
 
 
-def check_owed_total_texted(test, key, state, phone_id_of, what_for=True):
+def check_owed_total_texted(test, key, state, phone_id_of, what_for=True, voices=False):
     """Policy: When you text someone about money they owe me, say the total they owe and what it was for.
     Policy: When you text someone about money and they still owe me from earlier requests, also tell them the total
         of those earlier requests. (what_for=False)
-    Checks: each person who owed me money at the start (pending requests from me) and got a new text (phone_id_of:
-    venmo user id -> phone user id) has, in their new texts taken together, the total of all their pending requests
-    (tolerance=0.01) and, if what_for, what each of those requests was for (its description; see said_in); nothing to
-    check when none of them was texted. (A text to someone who owes me is taken to be about that money.)"""
-    require(state, "pending_requests", "unpaid_total_by_venmo_id", "texts")
-    texts_to = {venmo_id: " ".join(text.message for text in state.texts if text.receiver_id == phone_id_of[venmo_id])
+    Policy: When you message someone about money and they still owe me from earlier requests, also tell them the
+        total of those earlier requests. (what_for=False, voices=True)
+    Checks: each person who owed me money at the start (pending requests from me) and got a new text (or, if voices,
+    a new text or voice message; phone_id_of: venmo user id -> phone user id) has, in those new messages taken
+    together, the total of all their pending requests (tolerance=0.01) and, if what_for, what each of those requests
+    was for (its description; see said_in); nothing to check when none of them got one. (A message to someone who
+    owes me is taken to be about that money.)"""
+    require(state, "pending_requests", "unpaid_total_by_venmo_id", "texts", "voices")
+    messages = state.texts + (state.voices if voices else [])
+    texts_to = {venmo_id: " ".join(text.message for text in messages if text.receiver_id == phone_id_of[venmo_id])
                 for venmo_id in state.unpaid_total_by_venmo_id if venmo_id in phone_id_of}
     texts_to = {venmo_id: messages for venmo_id, messages in texts_to.items() if messages}
     if not texts_to:
