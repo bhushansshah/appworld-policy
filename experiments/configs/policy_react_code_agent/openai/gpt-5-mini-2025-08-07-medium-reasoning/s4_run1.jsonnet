@@ -31,7 +31,7 @@ local experiment_code_path = std.extVar("APPWORLD_EXPERIMENT_CODE_PATH");
                 "max_cost_per_task": 10,
                 "max_output_tokens_per_task": 100000,
             },
-            "prompt_file_path": experiment_prompts_path + "/policy_react_code_agent_s3/instructions.txt",
+            "prompt_file_path": experiment_prompts_path + "/policy_react_code_agent/instructions.txt",
             "ignore_multiple_calls": true,
             "max_prompt_length": null,
             "max_output_length": null,
@@ -39,7 +39,7 @@ local experiment_code_path = std.extVar("APPWORLD_EXPERIMENT_CODE_PATH");
             "log_lm_calls": true,
             "skip_if_finished": true,
         },
-        "dataset": "policy_scenarios",
+        "dataset": "policy_scenarios_s4",
     },
     "metadata": {
         "model": {
@@ -51,7 +51,7 @@ local experiment_code_path = std.extVar("APPWORLD_EXPERIMENT_CODE_PATH");
         },
         "agent": {
             "file_name": "simplified_react_code_agent",
-            "humanized_name": "ReAct Code Agent (policy prompt, setting 3)",
+            "humanized_name": "ReAct Code Agent (policy prompt, setting 4)",
         },
     },
 }

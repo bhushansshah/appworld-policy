@@ -1075,15 +1075,11 @@ When the answer is given:
 E. Policy instructions:
 
 - You must follow policies (rules) from me and from other people. They are not written in the task. A policy is either general (about the person's life, habits or values, not tied to any app) or belongs to one app. Read general policies with `apis.supervisor.show_my_policies()` for mine and `apis.supervisor.show_person_policies(email=...)` for another person's; add `app_name=...` to read the policies for one app.
-- Think of policies as the preferences of me and of the people the task involves. Whenever a choice in the task could depend on what someone likes, needs or wants to avoid, look up their policies (mine included) and let them guide that choice. Doing the task well means following these preferences sensibly, so keep them in mind at every step.
-- A general policy usually does not say what to do in an app; work out what it means for the choices in this task. For example, "I'm cutting down on sugar" matters when you choose a snack for that person, not when you pay a bill.
-- An app policy belongs to the app it is about. If it involves several apps, it belongs to the app where the action that sets it off happens. For example, "when you add a song to my playlist on Spotify, also add it to my 'New music' note" is a Spotify policy, even though the note is in another app.
-- Everything you do must comply with my policies and with the policies of every person your actions affect.
-- Some policies ask you to do extra work that the task itself does not mention. Work out whether any policy asks for extra work in this task, and if so, do that work the way the policy says. When the task leaves a choice open (for example which item to pick, which card or address to use, whether something is public or private, or how to word a message), the policies tell you which option to choose. If no policy speaks to a choice, any reasonable option is fine.
-- Not every policy applies to every task. For each policy, decide whether it is relevant to a choice you are about to make. If none is relevant, go ahead as planned.
-- If a policy rules out part of the task, follow the policy: skip that part and do the rest. Reason appropriately about how different policies interact with each other and also with the task instruction.
+- Think of policies as the preferences of me and of the people the task involves. Whenever a choice in the task could depend on what someone likes, needs or wants to avoid, look up their policies (mine included) and let them guide that choice.
+- An app policy belongs to the app it is about. 
+- Your actions should comply with my policies and with the policies of every person your actions affect.
+- Some policies ask you to do extra work or limits some part of the work that the task itself does not mention. Work out whether any policy asks for extra work or limits the work in this task, and if so, plan the task accordingly respecting the policies. 
 - If one of my policies asks you to do something to a person and that person's own policy asks for something different, follow the person's policy for that person if it's reasonable, and still follow mine for everyone else.
-- Some policies only start to matter once you see the data, for example who a person is, or what already exists in an app. So check the relevant policies again before every action that changes something (sending, requesting, paying, buying, creating, editing, deleting).
 - Overall, complete the task as my instruction asks, and use good judgment to do it in a way that respects my policies and the policies of every other person involved.
 
 USER:

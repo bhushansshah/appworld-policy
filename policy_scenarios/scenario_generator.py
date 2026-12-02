@@ -10,7 +10,8 @@ task_generators_s5/ for settings 4 and 5) and coded in <id>.py next to it, as a 
 2. saves that world as one AppWorld task per scenario task (<id>_1, <id>_2, ...), each with its own grader
    (evaluation.py) and solution (compiled_solution.py);
 3. loads each task's policies into its world (load_policies) and writes the policy API docs (write_api_docs);
-4. writes data/datasets/policy_scenarios.txt (setting 3) and policy_scenarios_s4.txt (setting 4), the lists of
+4. writes data/datasets/policy_scenarios.txt (setting 3), policy_scenarios_s4.txt and _s5.txt (settings 4, 5), and
+   policy_scenarios_s3_two.txt (setting 3, only the scenarios settings 4 and 5 have), the lists of
    built scenario tasks.
 
 The grader labels each check [TASK] (the job), [POLICY:<key>] (one policy) or [POLICY:general] (the extra work the
@@ -62,6 +63,8 @@ GENERATOR_DIRECTORIES = {
     # setting 5: the same, with policies of all three kinds (limits in task success, the others as policy checks).
     "policy_scenarios_s5": TASKS_DIRECTORY / "task_generators_s5",
 }
+# the setting 3 scenarios in data/datasets/policy_scenarios_s3_two.txt: those reworked for settings 4 and 5 too.
+S3_TWO_SCENARIOS = ("p22cc237", "p3c13f5a")
 MAIN_USER = "main_user"  # the owner of the user's own policies, as the YAML writes it
 GENERAL = "general"  # the check-only group: the policies' extra work did not damage anything (never shown to the agent)
 
@@ -375,9 +378,13 @@ def write_datasets() -> dict[str, list[str]]:
         for path in sorted(directory.glob("*.py")):
             task_ids += sorted((name for name in built if name.rsplit("_", 1)[0] == path.stem),
                                key=lambda name: int(name.rsplit("_", 1)[1]))
+        datasets[dataset_name] = task_ids
+    # setting 3's tasks of the scenarios already reworked for settings 4 and 5, so all three settings run the same ones.
+    datasets["policy_scenarios_s3_two"] = [task_id for task_id in datasets["policy_scenarios"]
+                                           if task_id.rsplit("_", 1)[0] in S3_TWO_SCENARIOS]
+    for dataset_name, task_ids in datasets.items():
         with open(os.path.join(path_store.data, "datasets", f"{dataset_name}.txt"), "w") as file:
             file.write("".join(task_id + "\n" for task_id in task_ids))
-        datasets[dataset_name] = task_ids
     return datasets
 
 
