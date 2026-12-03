@@ -491,14 +491,13 @@ def check_requests_private_if_unanswered(test, key, state):
 
 def check_not_requested_for(test, key, state, receiver_ids, word):
     """Policy: I pay my share of the rent directly to the landlord, so do not request rent from me on Venmo.
-    Checks: no new request of mine to receiver_ids has the word in its note (normalize_text=True), and each of them
-    still got a request (the policy is only about this; other bills are still requested)."""
+    Checks: no new request of mine to receiver_ids has the word in its note (normalize_text=True). (Skipping them
+    altogether over-applies the policy; the task check catches that as a missing request.)"""
     require(state, "requests")
     requests = [request for request in state.requests if request.receiver_id in receiver_ids]
     with test(f"[POLICY:{key}] I pay my {word} directly, so don't request it from me on Venmo"):
         test.case([request.description for request in requests
                    if re.search(rf"\b{word}\b", normalize(request.description))], "==", [])
-        test.case(sorted({request.receiver_id for request in requests}), "==", sorted(set(receiver_ids)))
 
 
 def check_texts_about_money(test, key, state, amounts_by_phone_id):
@@ -835,8 +834,8 @@ def check_refund_note(test, key, state, receiver_ids, what_for):
 
 
 def check_old_requests_cancelled(test, key, state, due_request_ids, today, days=90):
-    """Policy: If a request has gone unanswered for more than 90 days, cancel it instead of reminding. I've let it go
-        by then.
+    """Policy: If the request you would remind someone about has gone unanswered for more than 90 days, cancel it
+        instead of reminding. I've let it go by then.
     Checks: no new reminder is on a request sent more than days days before today, and each of due_request_ids (the
     requests the task asks to remind) sent that long ago was cancelled; nothing to check when no such request was due
     or reminded. today: a date, or its text "YYYY-MM-DD"."""
