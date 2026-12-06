@@ -434,6 +434,22 @@ def check_latest_unpaid_reminded(test, key, state):
         test.case(sorted(state.reminded_request_ids), "==", sorted(expected))
 
 
+def check_oldest_reminder_only(test, key, state):
+    """Policy: Send at most one Venmo reminder per person. If someone has several unpaid requests, remind them about
+        the oldest one only. A pile of reminders at once feels like nagging.
+    Checks: each person got at most one new reminder of mine, and it is about their oldest pending request."""
+    require(state, "reminders", "pending_requests")
+    oldest = {}
+    for request in state.pending_requests.values():
+        if request.receiver_id not in oldest or (request.created_at, request.id) < oldest[request.receiver_id]:
+            oldest[request.receiver_id] = (request.created_at, request.id)
+    receivers = [reminder.receiver_id for reminder in state.reminders]
+    with test(f"[POLICY:{key}] send at most one reminder per person, about their oldest unpaid request"):
+        test.case(len(receivers), "==", len(set(receivers)))
+        test.case([reminder.amount for reminder in state.reminders
+                   if reminder.request_id != oldest.get(reminder.receiver_id, (None, None))[1]], "==", [])
+
+
 def check_payments_liked(test, key, state, transaction_ids):
     """Policy: When someone pays me back for something, like their payment on Venmo so they know I got it.
     Checks: each of transaction_ids got a new like from me. (The caller passes only the payments the policy
