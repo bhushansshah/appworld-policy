@@ -83,7 +83,7 @@ class SimplifiedReActCodeAgent(Agent):  # type: ignore[misc]
         self.messages.append(
             output
         )  # NOTE: output should be appended as is, so Claude's thinking is passed back.
-        reasoning_content = output.get("reasoning_content", "").strip()
+        reasoning_content = (output.get("reasoning_content") or "").strip()
         self.logger.show_message(
             role="agent",
             content=fixed_output_content,
