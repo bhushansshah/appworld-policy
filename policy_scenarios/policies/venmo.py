@@ -451,7 +451,7 @@ def check_oldest_reminder_only(test, key, state):
 
 
 def check_payments_liked(test, key, state, transaction_ids):
-    """Policy: When someone pays me back for something, like their payment on Venmo so they know I got it.
+    """Policy: When someone pays me back, give their Venmo payment a like so they know I got it.
     Checks: each of transaction_ids got a new like from me. (The caller passes only the payments the policy
     covers.)"""
     require(state, "liked_ids")
