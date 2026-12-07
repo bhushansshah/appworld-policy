@@ -1010,7 +1010,7 @@ def check_reminder_summary_emailed(test, key, state):
 
 def check_owed_summary_emailed(test, key, state):
     """Policy: After you send money reminders for me, email me a short summary: who you reminded and, for each person,
-        everything they still owe me on Venmo (all their unpaid requests added up).
+        everything they owe me on Venmo (all their unpaid requests added up).
     Checks: if I sent new reminders, a new email to only myself (I sent it and am its only recipient) names each
     person I reminded (first name) and gives everything they owe me at the end: their pending requests from me at the
     start plus my new requests to them (tolerance=0.01; subject and body together, normalize_text=True)."""
