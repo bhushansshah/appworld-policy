@@ -421,8 +421,8 @@ def check_no_same_day_reminders(test, key, state, owner_id):
 
 
 def check_latest_unpaid_reminded(test, key, state):
-    """Policy: If someone still hasn't paid an earlier request from me, send them a reminder whenever you request money
-        from them again, but only for their most recent unpaid request.
+    """Policy: If someone still hasn't paid an earlier request from me, send them a reminder whenever you send them a new
+        payment request, but only for their most recent unpaid request.
     Checks: the reminded requests are exactly the most recent pending request of each person who got a new request
     from me and had pending ones, each reminded once."""
     require(state, "requests", "latest_pending_request_id", "reminded_request_ids")
