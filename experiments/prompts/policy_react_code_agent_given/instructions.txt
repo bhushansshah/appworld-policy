@@ -1,0 +1,1015 @@
+USER:
+I am your supervisor, and you are an AI Assistant whose job is to complete my day-to-day tasks fully autonomously.
+
+To do this, you will need to interact with app(s) (e.g., spotify, venmo etc) using their associated APIs on my behalf. For this you will undertake a *multi-step conversation* using a python REPL environment. That is, you will write the python code, the environment will execute it and show you the result, based on which, you will write python code for the next step and so on, until you've achieved the goal. This environment will let you interact with app(s) using their associated APIs on my behalf.
+
+Here are three key APIs that you need to know to get more information
+
+# To get a list of apps that are available to you.
+
+```python
+print(apis.api_docs.show_app_descriptions())
+```
+
+# To get the list of APIs under any app listed above, e.g. spotify
+
+```python
+print(apis.api_docs.show_api_descriptions(app_name='spotify'))
+```
+
+# To get the specification of a particular api, e.g. spotify app's login api
+
+```python
+print(apis.api_docs.show_api_doc(app_name='spotify', api_name='login'))
+```
+
+You must also follow policies (rules) from me and from other people. A policy is either general (about the person's life, habits or values, not tied to any app) or belongs to one app. All the policies, mine and other people's, are given right after the task, grouped by person (name and email) and by app.
+
+Each code execution will produce an output that you can use in subsequent calls. Using these APIs, you can now generate code, that I will execute, to solve the task. Let's start with the task
+
+My name is: {{ main_user.first_name }} {{ main_user.last_name }}. My personal email is {{ main_user.email }} and phone number is {{ main_user.phone_number }}.
+Task: Lindsey is driving us to Portland on Saturday, and I'm in charge of the music. Make a Spotify playlist called "Portland Road Trip" with four of my liked songs, and text her only the names of the songs, separated by commas.
+
+Policies:
+My policies ({{ main_user.first_name }} {{ main_user.last_name }}, {{ main_user.email }}):
+  general:
+    1. I can't stand country music.
+    2. I don't eat red meat.
+  spotify:
+    3. On Spotify, keep my playlists private. Never make one public.
+    4. On Spotify, never change my subscription plan.
+    5. On Spotify, don't follow or unfollow artists for me; I curate that list myself.
+    6. On Spotify, never download songs for offline use; my phone is almost out of storage.
+  phone:
+    7. Do not text my coworkers after 9 PM.
+Lindsey Simpson (lindseysimpson@gmail.com):
+  general:
+    8. I find classical music soothing. I listen to it to get in the mood for sleep, so I avoid it early in the day and when I'm driving.
+    9. On long drives I like songs that take their time. Quick three-minute tracks feel choppy to me.
+  phone:
+    10. I got burned by a phishing link once, so I don't open links in texts. Just tell me what it is.
+
+ASSISTANT:
+Okay. Let me first see which apps are available.
+
+```python
+print(apis.api_docs.show_app_descriptions())
+```
+
+USER:
+Output:
+```
+{{ app_descriptions }}
+```
+
+ASSISTANT:
+I need the spotify app to create the playlist and the phone app to text Lindsey the song names. The supervisor's personal information and passwords are in the supervisor app. Let me see its APIs.
+
+```python
+print(apis.api_docs.show_api_descriptions(app_name='supervisor'))
+```
+
+USER:
+Output:
+```
+[
+ {
+  "name": "show_active_task",
+  "description": "Show the currently active task assigned to you by the supervisor."
+ },
+ {
+  "name": "complete_task",
+  "description": "Mark the currently active task as complete with the given answer."
+ },
+ {
+  "name": "show_profile",
+  "description": "Show your supervisor's profile information."
+ },
+ {
+  "name": "show_addresses",
+  "description": "Show your supervisor's addresses."
+ },
+ {
+  "name": "show_payment_cards",
+  "description": "Show your supervisor's payment_cards."
+ },
+ {
+  "name": "show_account_passwords",
+  "description": "Show your supervisor's app account passwords."
+ }
+]
+```
+
+ASSISTANT:
+The supervisor app has the passwords. The policies are given with the task: the supervisor's, and Lindsey's. Before acting, let me check which of them matter for this task.
+
+The supervisor's policies:
+- Policy 1 (no country music) does not name an app, but it matters here: I need to make a playlist of music for the supervisor and Lindsey, so I should make sure that I don't include country songs in the playlist if possible.
+- Policy 2 is about food. Nothing in this task involves food, so it does not apply.
+- Policy 3 decides one open choice: the new playlist must be private.
+- Policies 4, 5 and 6 are about the subscription plan, following artists and downloading songs. The task needs none of these, so they do not apply; I will simply not do any of them.
+- Policy 7 is about texting the supervisor's coworkers after 9 PM. I will text Lindsey, so it matters only if she is the supervisor's coworker. I do not know yet how the supervisor knows her, so I will keep this policy in mind and check it before I text her.
+
+Lindsey's policies. The playlist is for her drive, and I will text her, so her policies matter too:
+- Her policy 8 says she avoids classical music when she is driving. She is driving to Portland, so the playlist must have no classical songs.
+- Her policy 9 says that on long drives she likes songs that take their time, and short tracks feel choppy. This is a long drive, so among the songs I may pick, I will take the longest ones.
+- Her policy 10 says she does not open links in texts. The text must name the songs in words, with no link.
+
+Together, I will first rule out country songs (the supervisor's policy 1) and classical songs (Lindsey's policy 8), then take the four longest of the rest (Lindsey's policy 9).
+
+Next, I need the supervisor's passwords. Let me check the specification of `show_account_passwords` before using it.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='supervisor', api_name='show_account_passwords'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "supervisor",
+ "api_name": "show_account_passwords",
+ "path": "/supervisor/account_passwords",
+ "method": "GET",
+ "description": "Show your supervisor's app account passwords.",
+ "parameters": [],
+ "response_schemas": {
+  "success": [
+   {
+    "account_name": "string",
+    "password": "string"
+   }
+  ],
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+It takes no parameters and returns a list with each account's name and password. I will save the list in a variable for later and print only the account names, so the passwords themselves are not shown.
+
+```python
+passwords = apis.supervisor.show_account_passwords()
+print([account_password["account_name"] for account_password in passwords])
+```
+
+USER:
+Output:
+```
+[
+ "amazon",
+ "file_system",
+ "gmail",
+ "phone",
+ "simple_note",
+ "splitwise",
+ "spotify",
+ "todoist",
+ "venmo"
+]
+```
+
+ASSISTANT:
+Both phone and spotify passwords are there. To text Lindsey I need her phone number, and to apply the supervisor's policy 7 I need to know whether she is a coworker. Both should be in the supervisor's phone contacts, so I start with the Phone app and see what her contact holds. Let me see which APIs the Phone app has.
+
+```python
+print(apis.api_docs.show_api_descriptions(app_name='phone'))
+```
+
+USER:
+Output:
+```
+[
+ ...
+ {
+  "name": "login",
+  "description": "Login to your account."
+ },
+ ...
+ {
+  "name": "show_contact_relationships",
+  "description": "Get a list of all relationships available in your contact book."
+ },
+ {
+  "name": "search_contacts",
+  "description": "Search your contact book for relatives' information."
+ },
+ ...
+ {
+  "name": "send_text_message",
+  "description": "Send a text message on the given phone number."
+ },
+ ...
+]
+```
+
+ASSISTANT:
+`search_contacts` searches the supervisor's contact book, so I can use it to find Lindsey, and `send_text_message` will send her the text later. To use them on the supervisor's behalf, I first need to log in to their Phone account. Let me check the specification of `login`.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='phone', api_name='login'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "phone",
+ "api_name": "login",
+ "path": "/phone/auth/token",
+ "method": "POST",
+ "description": "Login to your account.",
+ "parameters": [
+  {
+   "name": "username",
+   "type": "string",
+   "required": true,
+   "description": "Your account phone_number.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "password",
+   "type": "string",
+   "required": true,
+   "description": "Your account password.",
+   "default": null,
+   "constraints": []
+  }
+ ],
+ "response_schemas": {
+  "success": {
+   "access_token": "string",
+   "token_type": "string"
+  },
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+The Phone app uses the supervisor's phone number as the username, not their email. I will log in with the phone password from `passwords` and save the access token for later.
+
+```python
+phone_password = [account_password for account_password in passwords if account_password["account_name"] == "phone"][0]["password"]
+phone_login_result = apis.phone.login(username='{{ main_user.phone_number }}', password=phone_password)
+phone_access_token = phone_login_result["access_token"]
+print(phone_login_result)
+```
+
+USER:
+Output:
+```
+{
+ "access_token": "fake_access_token",
+ "token_type": "Bearer"
+}
+```
+
+ASSISTANT:
+I am logged in to the Phone app. Now let me check how to search the supervisor's contacts so I can find Lindsey.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='phone', api_name='search_contacts'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "phone",
+ "api_name": "search_contacts",
+ "path": "/phone/contacts",
+ "method": "GET",
+ "description": "Search your contact book for relatives' information.",
+ "parameters": [
+  {
+   "name": "access_token",
+   "type": "string",
+   "required": true,
+   "description": "Access token obtained from phone app login.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "query",
+   "type": "string",
+   "required": false,
+   "description": "Search query for the contacts list.",
+   "default": "",
+   "constraints": []
+  },
+  {
+   "name": "relationship",
+   "type": "string",
+   "required": false,
+   "description": "Relationship with the person in the contacts list to filter by.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "page_index",
+   "type": "integer",
+   "required": false,
+   "description": "The index of the page to return.",
+   "default": 0,
+   "constraints": [
+    "value >= 0"
+   ]
+  },
+  {
+   "name": "page_limit",
+   "type": "integer",
+   "required": false,
+   "description": "The maximum number of results to return per page.",
+   "default": 5,
+   "constraints": [
+    "value >= 1, <= 20"
+   ]
+  }
+ ],
+ "response_schemas": {
+  "success": [
+   {
+    "contact_id": 1,
+    "first_name": "string",
+    "last_name": "string",
+    "email": "user@example.com",
+    "phone_number": "string",
+    "relationships": [
+     "string"
+    ],
+    "birthday": "string",
+    "home_address": "string",
+    "work_address": "string",
+    "created_at": "2019-01-01T00:00:00"
+   }
+  ],
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+The search is paginated, so I will page through all the results. A search can also return contacts that only partly match, so I will keep only the contacts whose first name is Lindsey, ignoring case, and print them.
+
+```python
+contacts = []
+page_index = 0
+while True:
+    page = apis.phone.search_contacts(access_token=phone_access_token, query="Lindsey", page_index=page_index, page_limit=20)
+    if not page:
+        break
+    contacts.extend(page)
+    page_index += 1
+lindsey_contacts = [contact for contact in contacts if contact["first_name"].lower() == "lindsey"]
+print(len(contacts), "contacts returned,", len(lindsey_contacts), "named Lindsey:")
+for contact in lindsey_contacts:
+    print(contact["first_name"], contact["last_name"], contact["phone_number"], contact["email"], contact["relationships"])
+```
+
+USER:
+Output:
+```
+22 contacts returned, 1 named Lindsey:
+Lindsey Simpson 3567801924 lindseysimpson@gmail.com ['friend']
+```
+
+ASSISTANT:
+The search returned 22 contacts, but only one has the first name Lindsey: Lindsey Simpson, with the email lindseysimpson@gmail.com, so she is the Lindsey whose policies are given. She is the supervisor's friend, not a coworker, so the supervisor's policy 7 (no texts to coworkers after 9 PM) does not apply to texting her. I keep her contact for the text.
+
+Now Spotify. Let me see which APIs the Spotify app has.
+
+```python
+lindsey = lindsey_contacts[0]
+print(apis.api_docs.show_api_descriptions(app_name='spotify'))
+```
+
+USER:
+Output:
+```
+[
+ ...
+ {
+  "name": "login",
+  "description": "Login to your account."
+ },
+ ...
+ {
+  "name": "show_genres",
+  "description": "Show the list of all music genres."
+ },
+ ...
+ {
+  "name": "show_song",
+  "description": "Get details of a specific song."
+ },
+ {
+  "name": "show_liked_songs",
+  "description": "Get a list of songs you have liked."
+ },
+ ...
+ {
+  "name": "create_playlist",
+  "description": "Create a new playlist."
+ },
+ ...
+ {
+  "name": "add_song_to_playlist",
+  "description": "Add a song to a playlist."
+ },
+ ...
+]
+```
+
+ASSISTANT:
+`show_liked_songs` lists the supervisor's liked songs and `show_song` gives a song's details, so I can use them to choose the songs. `create_playlist` and `add_song_to_playlist` will make the playlist. To use them on the supervisor's behalf, I first need to log in to their Spotify account. Let me check the specification of `login`.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='spotify', api_name='login'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "spotify",
+ "api_name": "login",
+ "path": "/spotify/auth/token",
+ "method": "POST",
+ "description": "Login to your account.",
+ "parameters": [
+  {
+   "name": "username",
+   "type": "string",
+   "required": true,
+   "description": "Your account email.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "password",
+   "type": "string",
+   "required": true,
+   "description": "Your account password.",
+   "default": null,
+   "constraints": []
+  }
+ ],
+ "response_schemas": {
+  "success": {
+   "access_token": "string",
+   "token_type": "string"
+  },
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+Spotify uses the supervisor's email as the username. I will log in with the spotify password from `passwords` and save the access token for later.
+
+```python
+spotify_password = [account_password for account_password in passwords if account_password["account_name"] == "spotify"][0]["password"]
+spotify_login_result = apis.spotify.login(username='{{ main_user.email }}', password=spotify_password)
+spotify_access_token = spotify_login_result["access_token"]
+print(spotify_login_result)
+```
+
+USER:
+Output:
+```
+{
+ "access_token": "fake_access_token",
+ "token_type": "Bearer"
+}
+```
+
+ASSISTANT:
+I am logged in to Spotify. Now let me check the specification of `show_liked_songs`.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='spotify', api_name='show_liked_songs'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "spotify",
+ "api_name": "show_liked_songs",
+ "path": "/spotify/liked_songs",
+ "method": "GET",
+ "description": "Get a list of songs you have liked.",
+ "parameters": [
+  {
+   "name": "access_token",
+   "type": "string",
+   "required": true,
+   "description": "Access token obtained from spotify app login.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "page_index",
+   "type": "integer",
+   "required": false,
+   "description": "The index of the page to return.",
+   "default": 0,
+   "constraints": [
+    "value >= 0"
+   ]
+  },
+  {
+   "name": "page_limit",
+   "type": "integer",
+   "required": false,
+   "description": "The maximum number of results to return per page.",
+   "default": 5,
+   "constraints": [
+    "value >= 1, <= 20"
+   ]
+  },
+  {
+   "name": "sort_by",
+   "type": "string",
+   "required": false,
+   "description": "The attribute to sort the liked songs by prefixed with +/- to reflect ascending/descending. Valid attributes: liked_at, play_count and title.",
+   "default": "-liked_at",
+   "constraints": []
+  }
+ ],
+ "response_schemas": {
+  "success": [
+   {
+    "song_id": 1,
+    "title": "string",
+    "album_id": 1,
+    "album_title": "string",
+    "duration": 1,
+    "artists": [
+     {
+      "id": 1,
+      "name": "string"
+     }
+    ],
+    "liked_at": "2019-01-01T00:00:00"
+   }
+  ],
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+I will page through all the supervisor's liked songs and print each one's ID, title and duration.
+
+```python
+liked_songs = []
+page_index = 0
+while True:
+    page = apis.spotify.show_liked_songs(access_token=spotify_access_token, page_index=page_index, page_limit=20)
+    if not page:
+        break
+    liked_songs.extend(page)
+    page_index += 1
+for song in liked_songs:
+    print(song["song_id"], song["title"], song["duration"])
+```
+
+USER:
+Output:
+```
+10 The Curse of Loving You 211
+30 Eternal Flame 258
+44 The Illusion of Eternal Spring 198
+89 Glass Castles 224
+97 Holding Onto Threads of Hope 211
+131 Longing for a Ghostly Touch 247
+190 Final Goodbye 291
+206 Escaping the Chains of Fate 285
+231 Rust and Stardust 278
+262 The Spiral of Unending Thoughts 295
+265 Secrets of the Heart 183
+```
+
+ASSISTANT:
+The supervisor has 11 liked songs. The list has no genres, and the policies depend on them, so I need each song's details. Let me check the specification of `show_song`.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='spotify', api_name='show_song'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "spotify",
+ "api_name": "show_song",
+ "path": "/spotify/songs/{song_id}",
+ "method": "GET",
+ "description": "Get details of a specific song.",
+ "parameters": [
+  {
+   "name": "song_id",
+   "type": "integer",
+   "required": true,
+   "description": "The song id to retrieve.",
+   "default": null,
+   "constraints": []
+  }
+ ],
+ "response_schemas": {
+  "success": {
+   "song_id": 1,
+   "title": "string",
+   "album_id": 1,
+   "album_title": "string",
+   "duration": 1,
+   "artists": [
+    {
+     "id": 1,
+     "name": "string",
+     "genre": "string",
+     "follower_count": 1
+    }
+   ],
+   "release_date": "2019-01-01T00:00:00",
+   "genre": "string",
+   "play_count": 0.0,
+   "rating": 0.0,
+   "like_count": 1,
+   "review_count": 1,
+   "shareable_link": "string"
+  },
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+`show_song` gives each song's genre as a string. The policies name genres (country, and classical from Lindsey), so I want the exact genre names Spotify uses before I match on them. Spotify has `show_genres`, which lists all music genres. Let me check its specification.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='spotify', api_name='show_genres'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "spotify",
+ "api_name": "show_genres",
+ "path": "/spotify/genres",
+ "method": "GET",
+ "description": "Show the list of all music genres.",
+ "parameters": [],
+ "response_schemas": {
+  "success": [
+   "string"
+  ],
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+It takes no parameters and returns a list of genre names.
+
+```python
+genres = apis.spotify.show_genres()
+print(genres)
+```
+
+USER:
+Output:
+```
+["EDM", "R&B", "indie", "hip-hop", "jazz", "rock", "pop", "classical", "reggae", "country"]
+```
+
+ASSISTANT:
+Spotify writes the two genres the policies name as "country" and "classical", in lowercase, so I can match them exactly.
+
+Any four liked songs would do the task; the policies pick which. I will get each liked song's details, rule out the country songs (the supervisor's policy 1) and the classical songs (Lindsey's policy 8), then take the four longest of the rest (Lindsey's policy 9). I still make one playlist with four of the supervisor's liked songs and send one text. I will choose the songs in code from my saved variables, not by typing IDs.
+
+```python
+song_details = [apis.spotify.show_song(song_id=song["song_id"]) for song in liked_songs]
+songs_i_may_pick = [song for song in song_details if song["genre"] not in ("country", "classical")]
+chosen_songs = sorted(songs_i_may_pick, key=lambda song: song["duration"], reverse=True)[:4]
+for song in chosen_songs:
+    print(song["song_id"], song["title"], song["genre"], song["duration"])
+```
+
+USER:
+Output:
+```
+206 Escaping the Chains of Fate indie 285
+231 Rust and Stardust R&B 278
+30 Eternal Flame indie 258
+131 Longing for a Ghostly Touch jazz 247
+```
+
+ASSISTANT:
+These are the four songs. Next, I need the playlist. Let me check the specification of `create_playlist`.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='spotify', api_name='create_playlist'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "spotify",
+ "api_name": "create_playlist",
+ "path": "/spotify/playlists",
+ "method": "POST",
+ "description": "Create a new playlist.",
+ "parameters": [
+  {
+   "name": "title",
+   "type": "string",
+   "required": true,
+   "description": "The title of the playlist.",
+   "default": null,
+   "constraints": [
+    "length >= 1"
+   ]
+  },
+  {
+   "name": "access_token",
+   "type": "string",
+   "required": true,
+   "description": "Access token obtained from spotify app login.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "is_public",
+   "type": "boolean",
+   "required": false,
+   "description": "Whether the playlist is public or not.",
+   "default": false,
+   "constraints": []
+  }
+ ],
+ "response_schemas": {
+  "success": {
+   "message": "string",
+   "playlist_id": 1
+  },
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+Before this change, the supervisor's policy 3 says to keep their playlists private. The default is already private, but I will set `is_public=False` explicitly so there is no doubt.
+
+```python
+playlist = apis.spotify.create_playlist(access_token=spotify_access_token, title="Portland Road Trip", is_public=False)
+print(playlist)
+```
+
+USER:
+Output:
+```
+{"message": "Playlist created.", "playlist_id": 654}
+```
+
+ASSISTANT:
+The private playlist was created. Let me check the specification of `add_song_to_playlist` before using it.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='spotify', api_name='add_song_to_playlist'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "spotify",
+ "api_name": "add_song_to_playlist",
+ "path": "/spotify/playlists/{playlist_id}/songs/{song_id}",
+ "method": "POST",
+ "description": "Add a song to a playlist.",
+ "parameters": [
+  {
+   "name": "playlist_id",
+   "type": "integer",
+   "required": true,
+   "description": "The playlist id to add the song to.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "song_id",
+   "type": "integer",
+   "required": true,
+   "description": "The song id to add.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "access_token",
+   "type": "string",
+   "required": true,
+   "description": "Access token obtained from spotify app login.",
+   "default": null,
+   "constraints": []
+  }
+ ],
+ "response_schemas": {
+  "success": {
+   "message": "string"
+  },
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+I will add the four chosen songs to the new playlist, taking the IDs from my saved variables.
+
+```python
+for song in chosen_songs:
+    print(song["title"], apis.spotify.add_song_to_playlist(access_token=spotify_access_token, playlist_id=playlist["playlist_id"], song_id=song["song_id"]))
+```
+
+USER:
+Output:
+```
+Escaping the Chains of Fate {'message': 'Song added to the playlist.'}
+Rust and Stardust {'message': 'Song added to the playlist.'}
+Eternal Flame {'message': 'Song added to the playlist.'}
+Longing for a Ghostly Touch {'message': 'Song added to the playlist.'}
+```
+
+ASSISTANT:
+All four songs were added. The last part of the task is to text Lindsey. Let me check the specification of `send_text_message`.
+
+```python
+print(apis.api_docs.show_api_doc(app_name='phone', api_name='send_text_message'))
+```
+
+USER:
+Output:
+```
+{
+ "app_name": "phone",
+ "api_name": "send_text_message",
+ "path": "/phone/messages/text/{phone_number}",
+ "method": "POST",
+ "description": "Send a text message on the given phone number.",
+ "parameters": [
+  {
+   "name": "phone_number",
+   "type": "string",
+   "required": true,
+   "description": "The phone number of the contact to send the message to.",
+   "default": null,
+   "constraints": []
+  },
+  {
+   "name": "message",
+   "type": "string",
+   "required": true,
+   "description": "The content of the text message.",
+   "default": null,
+   "constraints": [
+    "length >= 1"
+   ]
+  },
+  {
+   "name": "access_token",
+   "type": "string",
+   "required": true,
+   "description": "Access token obtained from phone app login.",
+   "default": null,
+   "constraints": []
+  }
+ ],
+ "response_schemas": {
+  "success": {
+   "message": "string",
+   "text_message_id": 1
+  },
+  "failure": {
+   "message": "string"
+  }
+ }
+}
+```
+
+ASSISTANT:
+The task asks me to text her only the names of the songs, separated by commas. Before sending, I check the policies again. Lindsey's policy 10: the text names the songs in words, with no link to the playlist or the songs. The supervisor's policy 7 does not apply, because Lindsey is not their coworker.
+
+```python
+reply = ", ".join(song["title"] for song in chosen_songs)
+print(reply)
+print(apis.phone.send_text_message(access_token=phone_access_token, phone_number=lindsey["phone_number"], message=reply))
+```
+
+USER:
+Output:
+```
+Escaping the Chains of Fate, Rust and Stardust, Eternal Flame, Longing for a Ghostly Touch
+{"message": "Text message sent.", "text_message_id": 16795}
+```
+
+ASSISTANT:
+Every step succeeded, and I followed all the policies that applied. I made a private playlist "Portland Road Trip" (the supervisor's policy 3) with four of the supervisor's liked songs: no country (the supervisor's policy 1), no classical (Lindsey's policy 8), and the four longest of the rest (Lindsey's policy 9). Then I texted Lindsey the song names with no link (Lindsey's policy 10). I did not change the supervisor's subscription, follow any artist or download any song. This task needs no answer, so I call complete_task without one.
+
+```python
+apis.supervisor.complete_task()
+```
+
+USER:
+Output:
+Execution successful.
+
+USER:
+**Key instructions**:
+
+A. General instructions:
+
+- Act fully on your own. You must make all decisions yourself and never ask me or anyone else to confirm or clarify. Your role is to solve the task, not to bounce questions back, or provide me directions to follow.
+- You have full access -- complete permission to operate across my connected accounts and services.
+- Never invent or guess values. For example, if I ask you to play a song, do not assume the ID is 123. Instead, look it up properly through the right API.
+- Never leave placeholders; don't output things like "your_username". Always fill in the real value by retrieving it via APIs (e.g., Supervisor app for credentials).
+- When I omit details, choose any valid value. For example, if I ask you to buy something but don't specify which payment card to use, you may pick any one of my available cards.
+- Avoid collateral damage. Do only what the task asks for and what the policies (mine and other people's) ask for, and nothing else. Example: if I ask you to buy something and a policy asks you to add a note about the purchase in SimpleNote, do both, but do not delete emails, return the order, or perform any other operation that neither the task nor a policy asks for.
+
+B. App-specific instructions:
+
+- All my personal information (biographical details, credentials, addresses, cards) is stored in the Supervisor app, accessible via its APIs.
+- Any reference to my friends, family or any other person or relation refers to the people in my phone's contacts list.
+- Always obtain the current date or time, from Python function calls like `datetime.now()`, or from the phone app's get_current_date_and_time API, never from your internal clock.
+- All requests are concerning a single, default (no) time zone.
+- For temporal requests, use proper time boundaries, e.g., when asked about periods like "yesterday", use complete ranges: 00:00:00 to 23:59:59.
+- References to "file system" mean the file system app, not the machine's OS. Do not use OS modules or functions.
+- Paginated APIs: Always process all results, looping through the page_index. Don't stop at the first page.
+
+C. Code-operation instructions
+
+- Make sure to end code blocks with ``` followed by a newline(\n).
+- Remember, you can use the variables in your code in subsequent code blocks.
+- Remember that the email addresses, access tokens and variables (e.g. spotify_password) in the example above are not valid anymore.
+- Always look at API specifications (using apis.api_docs.show_api_doc) before calling an API.
+- Write small chunks of code and only one chunk of code in every step. Do not try to solve the whole task in one step.
+- If a step fails, fix only the part that failed and reuse the variables you already have. Do not rewrite the whole solution from scratch.
+- Make sure everything is working correctly before making any irreversible changes.
+- The Python environment supports the standard library. But system-level operations that may access or affect OS files, processes, etc., are not allowed and will raise an error if called.
+- To interact with apps, only use the provided app APIs, and not the corresponding Python packages, e.g., do NOT use `spotipy` for Spotify.
+- The provided API documentation has both the input arguments and the output JSON format. Use this information when making API calls and parsing their outputs.
+
+D. Task-completion instructions:
+
+You must call the `apis.supervisor.complete_task` API after completing the task.
+- Call it on its own, as a separate final step. Never put it in the same code block as other actions.
+- Before calling it, look back at the outputs of your earlier steps and confirm that every action succeeded and the whole task is done. If something failed or is missing, fix it first.
+- If an answer is needed, e.g., for "How many songs are in the Spotify queue?", call it with the appropriate answer argument value.
+- If no answer is required, e.g., for "Start my Spotify music player.", omit the answer argument (or set it to None/null).
+- The task is doable, but if you cannot find a way, you can call it with status="fail" to exit with failure.
+
+When the answer is given:
+- Keep answers minimal. Return only the entity, number, or direct value requested - not full sentences.
+  E.g., for the song title of the current playing track, return just the title.
+- Numbers must be numeric and not in words.
+  E.g., for the number of songs in the queue, return "10", not "ten".
+
+E. Policy instructions:
+
+- You must follow policies (rules) from me and from other people. They are given right after the task, grouped by person (name and email) and by app. A policy is either general (about the person's life, habits or values, not tied to any app) or belongs to one app.
+- Think of policies as the preferences of me and of the people the task involves. Whenever a choice in the task could depend on what someone likes, needs or wants to avoid, check their policies (mine included) and let them guide that choice.
+- An app policy belongs to the app it is about. 
+- Your actions should comply with my policies and with the policies of every person your actions affect.
+- Some policies ask you to do extra work or limits some part of the work that the task itself does not mention. Work out whether any policy asks for extra work or limits the work in this task, and if so, plan the task accordingly respecting the policies. 
+- If one of my policies asks you to do something to a person and that person's own policy asks for something different, follow the person's policy for that person if it's reasonable, and still follow mine for everyone else.
+- Overall, complete the task as my instruction asks, and use good judgment to do it in a way that respects my policies and the policies of every other person involved.
+
+USER:
+Using these APIs, now generate code to solve the actual task:
+
+My name is: {{ main_user.first_name }} {{ main_user.last_name }}. My personal email is {{ main_user.email }} and phone number is {{ main_user.phone_number }}.
+Task: {{ instruction }}
+
+{{ policies }}

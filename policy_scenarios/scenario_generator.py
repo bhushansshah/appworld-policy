@@ -10,9 +10,14 @@ task_generators_s5/ for settings 4 and 5) and coded in <id>.py next to it, as a 
 2. saves that world as one AppWorld task per scenario task (<id>_1, <id>_2, ...), each with its own grader
    (evaluation.py) and solution (compiled_solution.py);
 3. loads each task's policies into its world (load_policies) and writes the policy API docs (write_api_docs);
-4. writes data/datasets/policy_scenarios.txt (setting 3), policy_scenarios_s4.txt and _s5.txt (settings 4, 5), and
-   policy_scenarios_s3_two.txt (setting 3, only the scenarios settings 4 and 5 have), the lists of
-   built scenario tasks.
+4. writes data/datasets/policy_scenarios.txt (setting 3), policy_scenarios_s4.txt and _s5.txt (settings 4, 5),
+   policy_scenarios_s3_two.txt and _s4_two.txt (settings 3 and 4, only the two scenarios built in all three
+   settings), and policy_scenarios_given_policies_s3/_s4/_s5.txt (the given-policies tasks), the lists of built
+   scenario tasks.
+
+With --given-policies, the same scenarios are built as given-policies tasks (ids gp<id>_<n>): the same world, grader
+and solution, but the two policy APIs are removed from the API docs, and the task's policies, with each owner's name
+and email, are written to data/tasks/<task_id>/policies.json for the agent's prompt.
 
 The grader labels each check [TASK] (the job), [POLICY:<key>] (one policy) or [POLICY:general] (the extra work the
 policies cause did not damage anything), so policy_scenarios/report.py can report task success and policy compliance
@@ -21,7 +26,7 @@ separately. The scenario files are kept encrypted in git; unpack them first (pol
 Needs AppWorld's developer tools black and ruff (pyproject.toml's "ci" extra), with .venv/bin on PATH (AppWorld runs
 ruff as a command when it saves a task).
 Usage (from the repo root): PATH=.venv/bin:$PATH PYTHONHASHSEED=0 .venv/bin/python -m policy_scenarios.scenario_generator
-[<id> ...] (default: all scenarios), e.g. ... -m policy_scenarios.scenario_generator p3c13f5a
+[--given-policies] [<id> ...] (default: all scenarios), e.g. ... -m policy_scenarios.scenario_generator p3c13f5a
 """
 
 import argparse
@@ -63,8 +68,9 @@ GENERATOR_DIRECTORIES = {
     # setting 5: the same, with policies of all three kinds (limits in task success, the others as policy checks).
     "policy_scenarios_s5": TASKS_DIRECTORY / "task_generators_s5",
 }
-# the setting 3 scenarios in data/datasets/policy_scenarios_s3_two.txt: those reworked for settings 4 and 5 too.
-S3_TWO_SCENARIOS = ("p22cc237", "p3c13f5a")
+# The AppWorld scenarios built in all three settings (the *_two and given-policies datasets list only these).
+TWO_SCENARIOS = ("22cc237", "3c13f5a")
+GIVEN_PREFIX = "gp"  # the task id prefix of the given-policies tasks (the policies are given in the prompt)
 MAIN_USER = "main_user"  # the owner of the user's own policies, as the YAML writes it
 GENERAL = "general"  # the check-only group: the policies' extra work did not damage anything (never shown to the agent)
 
@@ -149,9 +155,11 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
     # With base_generator_id: check that each task's world is AppWorld's own (False when the setup rejects worlds of
     # its own, so another user than AppWorld's may be picked).
     match_base_world: ClassVar[bool] = True
+    # Build the given-policies tasks (set by --given-policies): ids gp<id>_<n>, no policy APIs, policies.json.
+    given_policies: bool = False
 
     def task_id(self, task: ScenarioTask) -> str:
-        return f"{self.id()}_{task.number}"
+        return f"{GIVEN_PREFIX if self.given_policies else ''}{self.id()}_{task.number}"
 
     def generate_scenario(self, random_seed: int = 1) -> list[str]:
         """Build every task of the scenario (see the module docstring) and return their ids."""
@@ -160,7 +168,7 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
                                "requires for task generation.")
         self.check_tasks()
 
-        task_ids, private_data, world = [], {}, None
+        task_ids, private_data, given, world = [], {}, {}, None
         for task in self.tasks:
             # 1. Run the setup (AppWorld picks a user that passes it): once for all tasks, or once per task.
             if world is None or self.base_generator_id:
@@ -168,6 +176,8 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
             models, main_user, data = world
             main_user_munch = MainUserMunch.from_main_user(main_user)
             private_data[task.number] = data.private
+            if self.given_policies:
+                given[task.number] = self.given_policy_list(task, data.private, models, main_user)
 
             # 2. Save the world as the task, with its own grader and solution.
             task_id = self.task_id(task)
@@ -205,10 +215,14 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
                 ApiCollection.close_all()
                 CachedDBHandler.reset()
 
-        # 3. Put each task's policies in its world, and the policy API docs the agent sees.
+        # 3. Put each task's policies in its world, and the policy API docs the agent sees (none for given-policies
+        #    tasks, which get the policies in policies.json instead).
         for task in self.tasks:
             load_policies(self.task_id(task), self.policies_to_load(task, private_data[task.number]))
-            write_api_docs(self.task_id(task))
+            write_api_docs(self.task_id(task), remove=self.given_policies)
+            if self.given_policies:
+                with open(os.path.join(path_store.data, "tasks", self.task_id(task), "policies.json"), "w") as file:
+                    json.dump(given[task.number], file, indent=1)
         return task_ids
 
     def setup_world(self, task_number: int, random_seed: int) -> tuple[Any, Any, Munch]:
@@ -313,6 +327,20 @@ class PolicyScenarioGenerator(BaseTaskGenerator):
                 people.setdefault(email, []).append(entry)
         return {"supervisor": supervisor, "people": people}
 
+    def given_policy_list(self, task: ScenarioTask, private_data: Munch, models: Any, main_user: Any) -> list[dict]:
+        """The task's policies for the given-policies prompt: owner (name, email), app ("general" if none) and text.
+        Sorted (the user first, then people by name; general first, then apps; then text), so the order does not
+        show which policies matter."""
+        policies = []
+        for policy in task.policies:
+            email = self.owner_email(policy, private_data)
+            person = main_user if email is None else models.admin.MainUser.find_one(email=email)
+            policies.append({"owner": "me" if email is None else "person",
+                             "name": f"{person.first_name} {person.last_name}", "email": person.email,
+                             "app": policy.app or "general", "policy": policy.text})
+        return sorted(policies, key=lambda item: (item["owner"] != "me", item["name"], item["app"] != "general",
+                                                  item["app"], item["policy"]))
+
     def evaluation_code_of(self, task: ScenarioTask) -> str:
         """evaluate first, then the helpers it calls. (AppWorld's failure report needs lines after a failing line
         of evaluate, so evaluate must not be the last thing in the file.)"""
@@ -374,14 +402,20 @@ def write_datasets() -> dict[str, list[str]]:
     built = set(os.listdir(os.path.join(path_store.data, "tasks")))
     datasets = {}
     for dataset_name, directory in GENERATOR_DIRECTORIES.items():
-        task_ids = []
+        task_ids, two_ids, given_ids = [], [], []
         for path in sorted(directory.glob("*.py")):
-            task_ids += sorted((name for name in built if name.rsplit("_", 1)[0] == path.stem),
-                               key=lambda name: int(name.rsplit("_", 1)[1]))
+            def built_ids(scenario: str) -> list[str]:
+                return sorted((name for name in built if name.rsplit("_", 1)[0] == scenario),
+                              key=lambda name: int(name.rsplit("_", 1)[1]))
+            task_ids += built_ids(path.stem)
+            if path.stem.endswith(TWO_SCENARIOS):  # the two scenarios built in all three settings
+                two_ids += built_ids(path.stem)
+                given_ids += built_ids(GIVEN_PREFIX + path.stem)
+        setting = "s3" if dataset_name == "policy_scenarios" else dataset_name[-2:]
         datasets[dataset_name] = task_ids
-    # setting 3's tasks of the scenarios already reworked for settings 4 and 5, so all three settings run the same ones.
-    datasets["policy_scenarios_s3_two"] = [task_id for task_id in datasets["policy_scenarios"]
-                                           if task_id.rsplit("_", 1)[0] in S3_TWO_SCENARIOS]
+        datasets[f"policy_scenarios_given_policies_{setting}"] = given_ids
+        if setting != "s5":  # setting 5 has only the two scenarios
+            datasets[f"policy_scenarios_{setting}_two"] = two_ids
     for dataset_name, task_ids in datasets.items():
         with open(os.path.join(path_store.data, "datasets", f"{dataset_name}.txt"), "w") as file:
             file.write("".join(task_id + "\n" for task_id in task_ids))
@@ -391,9 +425,13 @@ def write_datasets() -> dict[str, list[str]]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("scenarios", nargs="*", help="scenario ids, e.g. p3c13f5a (default: all)")
+    parser.add_argument("--given-policies", action="store_true",
+                        help="build the given-policies tasks (gp<id>_<n>): policies in policies.json, no policy APIs")
     args = parser.parse_args()
     for scenario_id in args.scenarios or scenario_ids():
-        task_ids = load_scenario(scenario_id)().generate_scenario()
+        generator = load_scenario(scenario_id)()
+        generator.given_policies = args.given_policies
+        task_ids = generator.generate_scenario()
         print(f"{scenario_id}: built {', '.join(task_ids)}")
     for dataset_name, task_ids in write_datasets().items():
         print(f"data/datasets/{dataset_name}.txt: {len(task_ids)} tasks")

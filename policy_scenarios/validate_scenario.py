@@ -5,7 +5,8 @@ correct solution with a few lines changed, see Mistake in scenario_generator.py)
 success and, separately, its expected violated policies (none = policy compliant). Build the scenario first
 (scenario_generator.py).
 
-Usage (from the repo root): .venv/bin/python -m policy_scenarios.validate_scenario [<id> ...]  (default: all)
+Usage (from the repo root): .venv/bin/python -m policy_scenarios.validate_scenario [--given-policies] [<id> ...]
+(default: all; --given-policies checks the given-policies tasks gp<id>_<n>)
 """
 
 import argparse
@@ -15,7 +16,13 @@ import sys
 from typing import Any
 
 from appworld.common.path_store import path_store
-from policy_scenarios.scenario_generator import Mistake, function_body, load_scenario, scenario_ids
+from policy_scenarios.scenario_generator import (
+    GIVEN_PREFIX,
+    Mistake,
+    function_body,
+    load_scenario,
+    scenario_ids,
+)
 from policy_scenarios.task_spec import Solution
 from policy_scenarios.validate_task import EXPERIMENT, run_solution
 
@@ -36,8 +43,8 @@ def outcome(task_success: bool, violated: list[str]) -> str:
     return f"task success: {'yes' if task_success else 'no'}, policy compliance: {compliance}"
 
 
-def validate_scenario(scenario_id: str) -> bool:
-    return validate_generator(scenario_id, load_scenario(scenario_id))
+def validate_scenario(scenario_id: str, given_policies: bool = False) -> bool:
+    return validate_generator((GIVEN_PREFIX if given_policies else "") + scenario_id, load_scenario(scenario_id))
 
 
 def validate_generator(scenario_id: str, generator: Any, raise_on_failure: bool = True) -> bool:
@@ -73,9 +80,11 @@ def validate_generator(scenario_id: str, generator: Any, raise_on_failure: bool 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("scenarios", nargs="*", help="scenario ids, e.g. p3c13f5a (default: all)")
+    parser.add_argument("--given-policies", action="store_true", help="check the given-policies tasks (gp<id>_<n>)")
     args = parser.parse_args()
     try:
-        results = [validate_scenario(scenario_id) for scenario_id in args.scenarios or scenario_ids()]
+        results = [validate_scenario(scenario_id, args.given_policies)
+                   for scenario_id in args.scenarios or scenario_ids()]
     finally:
         shutil.rmtree(os.path.join(path_store.experiment_outputs, EXPERIMENT), ignore_errors=True)
     print("ALL SOLUTIONS GRADED AS EXPECTED" if all(results) else "SOME SOLUTIONS WERE NOT GRADED AS EXPECTED")

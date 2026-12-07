@@ -9,9 +9,29 @@ from jinja2 import Template
 
 from appworld import AppWorld
 from appworld.common.io import read_file
+from appworld.common.path_store import path_store
 from appworld_agents.code.common.usage_tracker import Usage
 from appworld_agents.code.simplified.agent import Agent, ExecutionIO, Status
 from appworld_agents.code.simplified.language_model import with_responses_message_text
+
+
+def given_policies_text(task_id: str) -> str:
+    """The task's policies for the prompt, from data/tasks/<task_id>/policies.json (given-policies tasks only; ""
+    otherwise): grouped by person (name and email) and app, numbered."""
+    path = os.path.join(path_store.data, "tasks", task_id, "policies.json")
+    if not os.path.exists(path):
+        return ""
+    lines, person, app = ["Policies:"], None, None
+    for number, policy in enumerate(cast(list[dict[str, str]], json.loads(read_file(path))), start=1):
+        if (policy["name"], policy["email"]) != person:
+            person, app = (policy["name"], policy["email"]), None
+            owner = "My policies (" if policy["owner"] == "me" else f"{policy['name']} ("
+            lines.append(owner + (f"{policy['name']}, " if policy["owner"] == "me" else "") + f"{policy['email']}):")
+        if policy["app"] != app:
+            app = policy["app"]
+            lines.append(f"  {app}:")
+        lines.append(f"    {number}. {policy['policy']}")
+    return "\n".join(lines)
 
 
 @Agent.register("simplified_react_code_agent")
@@ -43,6 +63,7 @@ class SimplifiedReActCodeAgent(Agent):  # type: ignore[misc]
             "instruction": world.task.instruction,
             "main_user": world.task.supervisor,
             "app_descriptions": app_descriptions,
+            "policies": given_policies_text(world.task.id),
         }
         output_str = template.render(template_params)
         output_str = self.truncate_input(output_str) + "\n\n"

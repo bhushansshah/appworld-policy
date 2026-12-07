@@ -44,13 +44,17 @@ SUPERVISOR_DOCS = {
 }
 
 
-def write_api_docs(task_id: str) -> None:
-    """Change the task's API docs to what the agent sees."""
+def write_api_docs(task_id: str, remove: bool = False) -> None:
+    """Change the task's API docs to what the agent sees. remove: delete the two policy APIs' docs instead (the
+    given-policies tasks, whose agent gets the policies in its prompt)."""
 
     def change_docs(models: Any) -> None:
         api_doc = models.api_docs.ApiDoc
         for api_name, fields in SUPERVISOR_DOCS.items():
             doc = api_doc.find_one(app_name_="supervisor", api_name=api_name)
+            if remove:
+                doc.delete()
+                continue
             for key, value in fields.items():
                 setattr(doc, key, value)
             doc.save()
